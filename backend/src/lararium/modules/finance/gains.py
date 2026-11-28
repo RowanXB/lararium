@@ -118,7 +118,7 @@ def _unit_value(leg: Leg, report_currency_id: UUID) -> Decimal | None:
     return _times(leg.quantity * leg.unit, leg.unit_market)
 
 
-def _swap(txn: Txn) -> list[Leg] | None:
+def swap_legs(txn: Txn) -> list[Leg] | None:
     """A transaction's non-fee legs on holdings, when they are in two or more instruments
     and something is swapped for something: a corporate action, or legs both arriving and
     departing. Two instruments arriving (or leaving) together are each moved in kind."""
@@ -144,7 +144,7 @@ def _trade_targets(txn: Txn) -> list[Leg]:
     ]
 
 
-def _trade_fees(txn: Txn) -> list[Leg]:
+def trade_fees(txn: Txn) -> list[Leg]:
     """A trade's fees paid from a holding (§4.3), when it has a leg to charge them to."""
     if not _trade_targets(txn):
         return []
@@ -163,7 +163,7 @@ def leg_values(txn: Txn, report_currency_id: UUID) -> dict[int, Decimal | None]:
                 values[leg.position] = _unit_value(leg, report_currency_id)
             else:
                 values[leg.position] = _market_value(leg, report_currency_id)
-        swap = _swap(txn)
+        swap = swap_legs(txn)
         if swap is not None:
             _value_swap(txn, swap, values, report_currency_id)
         elif txn.corporate_action is not None:
@@ -240,7 +240,7 @@ def fee_shares(txn: Txn, values: dict[int, Decimal | None]) -> dict[int, Decimal
     legs' absolute values, the last taking what rounding leaves. A fee without a value is
     left out (the traded holdings then have none either)."""
     targets = _trade_targets(txn)
-    fees = _trade_fees(txn)
+    fees = trade_fees(txn)
     if not fees:
         return {}
     with localcontext(prec=_PRECISION):
@@ -290,7 +290,7 @@ def _compute(events: Events, periods: Sequence[tuple[date, date]]) -> Gains:
     parts: list[tuple[int, _Part]] = []
     for txn in events.txns:
         values = leg_values(txn, report)
-        fees = _trade_fees(txn)
+        fees = trade_fees(txn)
         for leg in txn.legs:
             if leg.side not in _HELD:
                 continue
@@ -419,7 +419,7 @@ def _drift(
 def _parts(
     txn: Txn,
     values: dict[int, Decimal | None],
-    trade_fees: set[int],
+    fee_positions: set[int],
     period_of: Callable[[date], int | None],
     report_currency_id: UUID,
 ) -> list[tuple[int, _Part]]:
@@ -432,7 +432,7 @@ def _parts(
         period = period_of(leg.day)
         if period is None:
             continue
-        if leg.side in _HELD and leg.position not in trade_fees:
+        if leg.side in _HELD and leg.position not in fee_positions:
             part = by_period[period]
             part.keys.add(HoldingKey(leg.account_id, leg.instrument_id))
             value = values[leg.position]
