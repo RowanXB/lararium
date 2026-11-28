@@ -9,6 +9,7 @@ import {
 import { DatabaseZap, LayoutDashboard, Settings2, Wallet } from "lucide-react";
 
 import { readRangeSearch } from "./components/RangePicker";
+import { readCurrencySearch } from "./lib/currency";
 import { AccountsPage } from "./pages/AccountsPage";
 import { AddAccountPage } from "./pages/AddAccountPage";
 import { ConnectionsPage } from "./pages/ConnectionsPage";
@@ -122,26 +123,42 @@ const importBatchRoute = createRoute({
   },
 });
 
+// What a report page's link carries: its dates and its currency.
+function readReportSearch(search: Record<string, unknown>) {
+  return { ...readRangeSearch(search), ...readCurrencySearch(search) };
+}
+
+const overviewRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/",
+  validateSearch: readCurrencySearch,
+  component: function OverviewRoute() {
+    return <OverviewPage initialCurrency={overviewRoute.useSearch().currency} />;
+  },
+});
+
 const incomeRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/income",
-  validateSearch: readRangeSearch,
+  validateSearch: readReportSearch,
   component: function IncomeRoute() {
-    return <IncomePage initialRange={incomeRoute.useSearch()} />;
+    const search = incomeRoute.useSearch();
+    return <IncomePage initialRange={search} initialCurrency={search.currency} />;
   },
 });
 
 const spendingRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/spending",
-  validateSearch: readRangeSearch,
+  validateSearch: readReportSearch,
   component: function SpendingRoute() {
-    return <SpendingPage initialRange={spendingRoute.useSearch()} />;
+    const search = spendingRoute.useSearch();
+    return <SpendingPage initialRange={search} initialCurrency={search.currency} />;
   },
 });
 
 const routeTree = rootRoute.addChildren([
-  createRoute({ getParentRoute: () => rootRoute, path: "/", component: OverviewPage }),
+  overviewRoute,
   incomeRoute,
   spendingRoute,
   createRoute({ getParentRoute: () => rootRoute, path: "/accounts", component: AccountsPage }),

@@ -29,8 +29,15 @@ function noteOf(entry: SpendingEntryOut): string | null {
   return entry.refund ? "Refund" : null;
 }
 
-// `initialRange`: the dates a link opened the page on (the Overview's), else its default.
-export function SpendingPage({ initialRange = {} }: { initialRange?: RangeSearch }) {
+// `initialRange`, `initialCurrency`: what a link opened the page on (the Overview's), else
+// the defaults.
+export function SpendingPage({
+  initialRange = {},
+  initialCurrency,
+}: {
+  initialRange?: RangeSearch;
+  initialCurrency?: string;
+}) {
   return (
     <CategoryReport<SpendingEntryOut, SpendingOut>
       title="Spending"
@@ -42,6 +49,7 @@ export function SpendingPage({ initialRange = {} }: { initialRange?: RangeSearch
       offered={offered}
       suggestions={NO_SUGGESTIONS}
       initialRange={initialRange}
+      initialCurrency={initialCurrency}
     />
   );
 }

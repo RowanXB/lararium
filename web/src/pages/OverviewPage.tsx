@@ -6,7 +6,6 @@ import { Fragment, type ReactNode, useCallback, useMemo, useState } from "react"
 import {
   type CashFlowOut,
   getCashFlow,
-  getFinanceSettings,
   getHoldings,
   getNetWorth,
   type HoldingOut,
@@ -16,6 +15,7 @@ import {
 import { CashFlowChart } from "../components/charts/CashFlowChart";
 import { NetWorthChart } from "../components/charts/NetWorthChart";
 import { type Share, ShareChart } from "../components/charts/ShareChart";
+import { CurrencyPicker } from "../components/CurrencyPicker";
 import { initialChoice, RangePicker, rangeSearch } from "../components/RangePicker";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card";
 import {
@@ -27,11 +27,13 @@ import {
   TableRow,
 } from "../components/ui/table";
 import { categoryLabel } from "../lib/category";
+import { financeSettingsQuery, useReportCurrency } from "../lib/currency";
 import { errorMessage } from "../lib/errors";
 import {
   formatMoney,
   formatQuantity,
   isZeroDecimal,
+  negateDecimalString,
   subtractDecimalStrings,
   sumDecimalStrings,
 } from "../lib/format";
@@ -61,10 +63,23 @@ function earlierIncompleteMessage(days: number): string {
     : `${days} earlier days in the chart leave out items missing a price or FX rate (marked in amber)`;
 }
 
+// Payments without an FX rate, and holdings whose gain has no price or rate.
 function missingFlowMessage(count: number): string {
   return count === 1
-    ? "1 payment is left out of income and spending for lack of an FX rate"
-    : `${count} payments are left out of income and spending for lack of an FX rate`;
+    ? "1 entry is left out of income and spending for lack of a price or an FX rate"
+    : `${count} entries are left out of income and spending for lack of a price or an FX rate`;
+}
+
+// What else moved net worth over the range besides income and spending (design §4.6), each
+// signed as it moved it: money leaving that the source marks not spending took it down.
+function reconciliationParts(flow: CashFlowOut): { label: string; amount: string }[] {
+  const r = flow.reconciliation;
+  return [
+    { label: "Moved in kind", amount: r.moved_in_kind },
+    { label: "Coins spent on fees", amount: r.non_trade_coin_fees },
+    { label: "Unexplained", amount: r.unexplained },
+    { label: "Not counted as spending", amount: negateDecimalString(r.not_spending) },
+  ].filter((part) => !isZeroDecimal(part.amount));
 }
 
 function groupByAccount(holdings: HoldingOut[]): HoldingOut[][] {
@@ -232,15 +247,17 @@ function SpendingByCategory({ flow, currency }: { flow: CashFlowOut; currency: s
   );
 }
 
-export function OverviewPage() {
+// `initialCurrency`: the currency a link opened the page in, else the last pick or the setting.
+export function OverviewPage({ initialCurrency }: { initialCurrency?: string } = {}) {
   const [choice, setChoice] = useState(initialChoice);
+  const [currency, setCurrency] = useReportCurrency(initialCurrency);
   const { start, end } = choice.range;
   const bucket = bucketFor(choice.range);
+  // Every report waits for the currency, so none is asked for twice.
+  const ready = currency !== undefined;
 
-  const settings = useQuery({
-    queryKey: ["finance-settings"],
-    queryFn: async () => (await getFinanceSettings({ throwOnError: true })).data,
-  });
+  // Read for its error: the currency falls back to the setting.
+  const settings = useQuery(financeSettingsQuery);
   const accounts = useQuery({
     queryKey: ["accounts"],
     queryFn: async () => (await listAccounts({ throwOnError: true })).data,
@@ -250,20 +267,24 @@ export function OverviewPage() {
     queryFn: async () => (await listTransfers({ throwOnError: true })).data,
   });
   const netWorth = useQuery({
-    queryKey: ["net-worth", start, end],
-    queryFn: async () => (await getNetWorth({ query: { start, end }, throwOnError: true })).data,
+    queryKey: ["net-worth", currency, start, end],
+    queryFn: async () =>
+      (await getNetWorth({ query: { start, end, currency }, throwOnError: true })).data,
+    enabled: ready,
   });
   const holdings = useQuery({
-    queryKey: ["holdings", end],
-    queryFn: async () => (await getHoldings({ query: { date: end }, throwOnError: true })).data,
+    queryKey: ["holdings", currency, end],
+    queryFn: async () =>
+      (await getHoldings({ query: { date: end, currency }, throwOnError: true })).data,
+    enabled: ready,
   });
   const cashFlow = useQuery({
-    queryKey: ["cash-flow", start, end, bucket],
+    queryKey: ["cash-flow", currency, start, end, bucket],
     queryFn: async () =>
-      (await getCashFlow({ query: { start, end, bucket }, throwOnError: true })).data,
+      (await getCashFlow({ query: { start, end, bucket, currency }, throwOnError: true })).data,
+    enabled: ready,
   });
 
-  const currency = settings.data?.reporting_currency;
   const points = netWorth.data ?? [];
   const latest = points.at(-1);
   const earlierIncomplete = points.slice(0, -1).filter((p) => p.missing_count > 0).length;
@@ -276,14 +297,19 @@ export function OverviewPage() {
   const hidden = own.filter((a) => a.excluded_from_reports).length;
   const toReview = (transfers.data ?? []).filter(needsAttention).length;
 
-  // Where the income came from: each effective category's income, largest first.
+  // Where the income came from: each effective category's income, largest first, then those
+  // below zero (an investment loss), smallest last. Bars are of the largest either way.
   const incomeByCategory = useMemo(
     () =>
       (flow?.categories ?? [])
-        .filter((c) => Number(c.income) > 0)
+        .filter((c) => !isZeroDecimal(c.income))
         .sort((a, b) => Number(b.income) - Number(a.income)),
     [flow],
   );
+  const largestIncome = Math.max(0, ...incomeByCategory.map((c) => Math.abs(Number(c.income))));
+  const reconciliation = flow ? reconciliationParts(flow) : [];
+  // A link opens the Income or Spending page on these dates and in this currency.
+  const reportSearch = { ...rangeSearch(choice), ...(currency && { currency }) };
 
   if (accounts.isSuccess && own.length === 0) return <Welcome />;
 
@@ -291,7 +317,10 @@ export function OverviewPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-xl font-semibold tracking-tight">Overview</h1>
-        <RangePicker choice={choice} onChange={setChoice} />
+        <div className="flex flex-wrap items-end gap-3">
+          <RangePicker choice={choice} onChange={setChoice} />
+          <CurrencyPicker value={currency} onChange={setCurrency} />
+        </div>
       </div>
 
       {error && <p className="text-sm text-destructive">{errorMessage(error)}</p>}
@@ -353,7 +382,7 @@ export function OverviewPage() {
             </>
           ) : (
             <p className="text-sm text-muted-foreground">
-              {netWorth.isPending || settings.isPending ? "Loading…" : "No data yet"}
+              {netWorth.isLoading || settings.isPending ? "Loading…" : "No data yet"}
             </p>
           )}
         </CardContent>
@@ -379,6 +408,14 @@ export function OverviewPage() {
               }
             />
           </div>
+          {reconciliation.length > 0 && (
+            <p className="text-sm text-muted-foreground">
+              Net worth also changed by:{" "}
+              {reconciliation
+                .map((part) => `${part.label} ${formatMoney(part.amount, currency)}`)
+                .join(" · ")}
+            </p>
+          )}
 
           <div className="grid gap-4 lg:grid-cols-5">
             <Card className="lg:col-span-3">
@@ -400,7 +437,7 @@ export function OverviewPage() {
                 <SpendingByCategory flow={flow} currency={currency} />
                 <Link
                   to="/spending"
-                  search={rangeSearch(choice)}
+                  search={reportSearch}
                   className="mt-4 inline-block text-sm text-muted-foreground hover:text-foreground"
                 >
                   See all spending
@@ -430,15 +467,15 @@ export function OverviewPage() {
                     key={c.category ?? ""}
                     name={categoryLabel(c.category)}
                     amount={formatMoney(c.income, currency)}
-                    share={percent(c.income, incomeByCategory[0].income)}
-                    color={CHART.income}
+                    share={(Math.abs(Number(c.income)) / largestIncome) * 100}
+                    color={c.income.startsWith("-") ? CHART.spending : CHART.income}
                   />
                 ))}
               </ul>
             )}
             <Link
               to="/income"
-              search={rangeSearch(choice)}
+              search={reportSearch}
               className="text-sm text-muted-foreground hover:text-foreground"
             >
               See all income

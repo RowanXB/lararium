@@ -14,8 +14,15 @@ function noteOf(entry: IncomeEntryOut): string | null {
   return entry.hidden_account_name ? `From ${entry.hidden_account_name}` : null;
 }
 
-// `initialRange`: the dates a link opened the page on (the Overview's), else its default.
-export function IncomePage({ initialRange = {} }: { initialRange?: RangeSearch }) {
+// `initialRange`, `initialCurrency`: what a link opened the page on (the Overview's), else
+// the defaults.
+export function IncomePage({
+  initialRange = {},
+  initialCurrency,
+}: {
+  initialRange?: RangeSearch;
+  initialCurrency?: string;
+}) {
   return (
     <CategoryReport<IncomeEntryOut, IncomeOut>
       title="Income"
@@ -25,6 +32,7 @@ export function IncomePage({ initialRange = {} }: { initialRange?: RangeSearch }
       sourceOf={sourceOf}
       noteOf={noteOf}
       initialRange={initialRange}
+      initialCurrency={initialCurrency}
     />
   );
 }
