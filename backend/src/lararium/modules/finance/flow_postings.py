@@ -18,6 +18,9 @@ transit): a hidden account's own payment, or its side of a transfer. So is the s
 of a transfer to or from a hidden account (its fee, or its conversion), which posts only to
 In transit and Unassigned and goes with the transfer's accounts.
 
+A trade fee's other side is no flow, and nothing in a corporate action is (investment
+returns design §4.2, §4.3).
+
 The fragments are spliced into a raw `text()` query that binds `:excluded` (the hidden
 accounts' ids), `:skipped` (Opening balances, or none) and `:in_transit`, and in which the
 posting, its account, its instrument and its transaction are aliased `p`, `a`, `i` and `t`.
@@ -40,10 +43,56 @@ HIDDEN_LEGS_SQL = """
     )
 """
 
+# The transaction `t` is a trade: it has a leg with a unit (a cost or a price per unit) on an
+# instrument other than money. A currency conversion is none (investment returns design §4.3).
+TRADE_SQL = """exists (
+    select 1 from finance.postings tp
+    join finance.instruments ti on ti.id = tp.instrument_id
+    where tp.transaction_id = t.id and ti.kind <> 'fiat'
+      and (tp.cost_per_unit is not null or tp.price_per_unit is not null)
+)"""
+
+# The types of a Trading 212 order fill that are corporate actions: every type but a trade
+# and a share transfer in free of payment (FOP, FOP_CORRECTION), as trading212.records posts
+# them (a test pins the two together).
+TRADING212_CORPORATE_ACTION_FILLS = (
+    "STOCK_SPLIT",
+    "STOCK_DISTRIBUTION",
+    "CUSTOM_STOCK_DISTRIBUTION",
+    "EQUITY_RIGHTS",
+    "SCRIP_STOCK_DIVIDENDS",
+    "STOCK_DIVIDENDS",
+    "STOCK_ACQUISITION",
+    "CASH_AND_STOCK_ACQUISITION",
+    "SPIN_OFF",
+)
+
+# The transaction `t` is a corporate action, as its source states (investment returns design
+# §4.2): a row of IBKR's Corporate Actions section, or a Trading 212 fill of a corporate
+# action's type. eToro, Binance and Bitcoin state none.
+CORPORATE_ACTION_SQL = (
+    """(
+    exists (select 1 from finance.ibkr_corporate_actions ca where ca.transaction_id = t.id)
+    or exists (
+      select 1 from finance.trading212_orders o
+      where o.transaction_id = t.id and o.fill_type in ("""
+    + ", ".join(f"'{fill}'" for fill in TRADING212_CORPORATE_ACTION_FILLS)
+    + """)
+    )
+)"""
+)
+
 # The posting `p` (on account `a`, in instrument `i`, of transaction `t`) is a flow's. Money
 # counts, and another asset only when the source states its transaction is income of a kind
 # (a reward and its reversal both count, as money does); a hidden instrument never does.
-FLOW_POSTING_SQL = """(
+#
+# Neither is the other side of a trade fee: the mirror of a fee (`is_fee`) on another account
+# in a trade, in the fee's instrument, which a connector puts on Unassigned. The fee is the
+# trade's cost, charged to its holding's gain, not spending (§4.3). A conversion's fee, or a
+# withdrawal's, is no trade fee and stays a flow. Nor is anything in a corporate action: its
+# cash is the departing security's proceeds, as a sale's would be (§4.2).
+FLOW_POSTING_SQL = (
+    """(
     t.status <> 'void'
     and not i.hidden and p.quantity <> 0
     and (i.kind = 'fiat' or t.income_kind is not null)
@@ -70,7 +119,21 @@ FLOW_POSTING_SQL = """(
       where st.settlement_transaction_id = t.id
         and (st.from_account_id = any(:excluded) or st.to_account_id = any(:excluded))
     )
+    and not (
+      not p.is_fee and """
+    + TRADE_SQL
+    + """
+      and exists (
+        select 1 from finance.postings fp
+        where fp.transaction_id = t.id and fp.is_fee
+          and fp.instrument_id = p.instrument_id and fp.account_id <> p.account_id
+      )
+    )
+    and not """
+    + CORPORATE_ACTION_SQL
+    + """
 )"""
+)
 
 # Of a flow's posting: it is a move to or from a hidden account (on the hidden account, or
 # on In transit, which is a flow's only when it crosses), not an ordinary flow. The source's

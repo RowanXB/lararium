@@ -16,6 +16,7 @@ from lararium.modules.finance.cashflow import (
     flows,
 )
 from lararium.modules.finance.errors import FinanceValidationError
+from lararium.modules.finance.flow_postings import TRADING212_CORPORATE_ACTION_FILLS
 from lararium.modules.finance.instruments import create_instrument
 from lararium.modules.finance.ledger import (
     CategorySplit,
@@ -28,9 +29,18 @@ from lararium.modules.finance.ledger import (
 )
 from lararium.modules.finance.owner_categories import set_owner_category
 from lararium.modules.finance.pricing import record_fx_rate, record_price
+from lararium.modules.finance.report_currency import report_currency
 from lararium.modules.finance.spending import spending_report
 from lararium.modules.finance.system_accounts import get_or_create_system_account
+from lararium.modules.finance.trading212 import records as t212_records
 from lararium.modules.finance.valuation import holdings_asof, net_worth_series
+
+from .trading212.test_normalize import META as T212_META
+from .trading212.test_normalize import SUMMARY as T212_SUMMARY
+from .trading212.test_normalize import Ledger as T212Ledger
+from .trading212.test_normalize import _connection as t212_connection
+from .trading212.test_normalize import _fill as t212_fill
+from .trading212.test_normalize import _postings as t212_postings
 
 LON = ZoneInfo("Europe/London")
 START, END = date(2026, 10, 1), date(2026, 11, 30)
@@ -847,3 +857,158 @@ async def test_amounts_at_an_inverse_rate_still_add_up(
     assert sum((p.spending for p in flow.periods), zero) == flow.spending
     assert sum((c.income for c in flow.categories), zero) == flow.income
     assert sum((c.spending for c in flow.categories), zero) == flow.spending
+
+
+async def _broker_and_stock(run, make_account, usd):
+    broker = await make_account(name="Broker", subtype="broker", balance_mode="transactions")
+    stock = await _coin(run, "ACME", usd, kind="equity")
+    return broker, stock
+
+
+async def _usd_rate(run, usd, gbp, day: date) -> None:
+    await run(
+        record_fx_rate,
+        base_instrument_id=usd.id,
+        quote_instrument_id=gbp.id,
+        rate=Decimal("0.8"),
+        as_of_date=day,
+    )
+
+
+async def test_trade_fee_not_spending(session, run, make_account, unassigned, usd, gbp) -> None:
+    """A trade's commission is the trade's cost (§4.3): its Unassigned side is no flow."""
+    broker, stock = await _broker_and_stock(run, make_account, usd)
+    day = date(2026, 11, 2)
+    await _usd_rate(run, usd, gbp, day)
+    await run(
+        post_transaction,
+        TransactionInput(
+            occurred_at=datetime(2026, 11, 2, 12, tzinfo=LON),
+            description="Buy 10 ACME",
+            postings=[
+                PostingInput(
+                    broker.id,
+                    stock.id,
+                    Decimal("10"),
+                    cost_per_unit=Decimal("100"),
+                    cost_instrument_id=usd.id,
+                ),
+                PostingInput(broker.id, usd.id, Decimal("-1000")),
+                PostingInput(broker.id, usd.id, Decimal("-1"), is_fee=True, memo="commission"),
+                PostingInput(unassigned, usd.id, Decimal("1")),
+            ],
+        ),
+    )
+
+    assert await flows(session, START, END, ()) == []
+    flow = await cash_flow(session, START, END)
+    assert (flow.spending, flow.missing_count) == (0, 0)
+
+
+async def test_fx_conversion_fee_still_spending(
+    session, run, make_account, unassigned, usd, gbp
+) -> None:
+    """A conversion has no leg with a unit on a security, so its fee is no trade fee."""
+    broker = await make_account(name="Broker", subtype="broker", balance_mode="transactions")
+    await run(
+        post_transaction,
+        TransactionInput(
+            occurred_at=datetime(2026, 11, 2, 12, tzinfo=LON),
+            description="USD.GBP",
+            postings=[
+                PostingInput(
+                    broker.id,
+                    usd.id,
+                    Decimal("100"),
+                    price_per_unit=Decimal("0.8"),
+                    price_instrument_id=gbp.id,
+                ),
+                PostingInput(broker.id, gbp.id, Decimal("-80")),
+                PostingInput(broker.id, gbp.id, Decimal("-2"), is_fee=True, memo="commission"),
+                PostingInput(unassigned, gbp.id, Decimal("2")),
+            ],
+        ),
+    )
+
+    flow = await cash_flow(session, START, END)
+
+    assert (flow.spending, flow.missing_count) == (Decimal("2"), 0)
+
+
+async def test_corporate_action_cash_no_flow(
+    session, run, make_account, unassigned, usd, gbp
+) -> None:
+    """The cash of an IBKR corporate action is the departing security's proceeds (§4.2)."""
+    broker, stock = await _broker_and_stock(run, make_account, usd)
+    day = date(2026, 11, 2)
+    await _usd_rate(run, usd, gbp, day)
+    action = await run(
+        post_transaction,
+        TransactionInput(
+            occurred_at=datetime(2026, 11, 2, 12, tzinfo=LON),
+            description="ACME merger",
+            postings=[
+                PostingInput(broker.id, stock.id, Decimal("-5")),
+                PostingInput(broker.id, usd.id, Decimal("50")),
+                PostingInput(unassigned, stock.id, Decimal("5")),
+                PostingInput(unassigned, usd.id, Decimal("-50")),
+            ],
+        ),
+    )
+    await session.execute(
+        text(
+            "insert into finance.ibkr_corporate_actions"
+            " (transaction_id, account_id, ibkr_transaction_id) values (:t, :a, '7000001')"
+        ),
+        {"t": action.id, "a": broker.id},
+    )
+
+    assert await flows(session, START, END, ()) == []
+    flow = await cash_flow(session, START, END)
+    assert (flow.income, flow.missing_count) == (0, 0)
+
+
+async def test_trading212_corporate_action_cash_no_flow(session, run) -> None:
+    """Trading 212 states a corporate action by its fill's type, and posts its cash against
+    Unassigned, as IBKR does."""
+    connection = await t212_connection(run)
+    item = t212_fill(type="CASH_AND_STOCK_ACQUISITION", price=Decimal(0))
+    item["order"]["side"] = "SELL"
+    item["fill"]["walletImpact"] |= {"netValue": Decimal("30"), "taxes": []}
+    await T212Ledger(session, connection).normalize(T212_SUMMARY, T212_META, ("orders", item))
+    march = (date(2026, 3, 1), date(2026, 3, 31))
+    assert [p[1:3] for p in await t212_postings(session, "order:700001")] == [
+        ("ZZQA", Decimal(-3)),
+        ("ZZQA", Decimal(3)),
+        ("GBP", Decimal(30)),
+        ("GBP", Decimal(-30)),
+    ]
+
+    assert await flows(session, *march, ()) == []
+
+
+def test_trading212_corporate_action_fills_are_the_connectors() -> None:
+    """Every fill type the connector posts but a trade and a transfer in kind."""
+    assert set(TRADING212_CORPORATE_ACTION_FILLS) == (
+        t212_records.FILL_TYPES - {"TRADE"} - t212_records._TRANSFER_FILLS
+    )
+
+
+async def test_cash_flow_in_usd(session, move, gbp, usd, run) -> None:
+    await run(
+        record_fx_rate,
+        base_instrument_id=gbp.id,
+        quote_instrument_id=usd.id,
+        rate=Decimal("1.25"),
+        as_of_date=date(2026, 11, 2),
+    )
+    await move("-100", date(2026, 11, 2), category="groceries")
+
+    flow = await cash_flow(session, START, END, currency=await report_currency(session, "USD"))
+
+    assert (flow.currency, flow.spending, flow.missing_count) == ("USD", Decimal("125"), 0)
+    assert flow.categories == [CategoryTotal("groceries", Decimal(0), Decimal("125"))]
+    [entry] = await flows(session, START, END, (), currency_id=usd.id)
+    assert entry.amount == Decimal("-125")
+    # Without a currency, the setting's.
+    assert (await cash_flow(session, START, END)).currency == "GBP"

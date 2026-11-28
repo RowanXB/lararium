@@ -566,13 +566,16 @@ async def get_cash_flow(
     start: date | None = None,
     end: date | None = None,
     bucket: cashflow.Bucket = "month",
+    currency: str | None = None,
 ) -> CashFlowOut:
-    """Income and spending by period, category and payee, without the accounts left out of
-    reports; defaults to the 365 days up to and including today."""
+    """Income and spending by period, category and payee in the currency (an ISO 4217 code;
+    the reporting currency by default), without the accounts left out of reports; defaults
+    to the 365 days up to and including today."""
+    report = await report_currency(session, currency)
     start, end = await _year_to(session, start, end)
     excluded = await accounts.excluded_account_ids(session)
     return CashFlowOut.model_validate(
-        await cashflow.cash_flow(session, start, end, bucket, excluded)
+        await cashflow.cash_flow(session, start, end, bucket, excluded, currency=report)
     )
 
 
@@ -584,14 +587,19 @@ async def get_income(
     bucket: cashflow.Bucket = "month",
     account_id: UUID | None = None,
     category: str | None = None,
+    currency: str | None = None,
 ) -> IncomeOut:
-    """What came in by period, category and entry, without the accounts left out of reports;
-    defaults to the 365 days up to and including today. `category` narrows the entries only
+    """What came in by period, category and entry in the currency (an ISO 4217 code; the
+    reporting currency by default), without the accounts left out of reports; defaults to
+    the 365 days up to and including today. `category` narrows the entries only
     ("uncategorised" for none)."""
+    report = await report_currency(session, currency)
     start, end = await _year_to(session, start, end)
     excluded = await accounts.excluded_account_ids(session)
     return IncomeOut.model_validate(
-        await income.income_report(session, start, end, bucket, excluded, account_id, category)
+        await income.income_report(
+            session, start, end, bucket, excluded, account_id, category, currency=report
+        )
     )
 
 
@@ -603,14 +611,19 @@ async def get_spending(
     bucket: cashflow.Bucket = "month",
     account_id: UUID | None = None,
     category: str | None = None,
+    currency: str | None = None,
 ) -> SpendingOut:
-    """What went out by period, category and entry, without the accounts left out of reports;
-    defaults to the 365 days up to and including today. `category` narrows the entries only
+    """What went out by period, category and entry in the currency (an ISO 4217 code; the
+    reporting currency by default), without the accounts left out of reports; defaults to
+    the 365 days up to and including today. `category` narrows the entries only
     ("uncategorised" for none)."""
+    report = await report_currency(session, currency)
     start, end = await _year_to(session, start, end)
     excluded = await accounts.excluded_account_ids(session)
     return SpendingOut.model_validate(
-        await spending.spending_report(session, start, end, bucket, excluded, account_id, category)
+        await spending.spending_report(
+            session, start, end, bucket, excluded, account_id, category, currency=report
+        )
     )
 
 

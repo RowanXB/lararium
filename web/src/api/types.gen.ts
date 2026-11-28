@@ -737,7 +737,7 @@ export type CashFlowHiddenAccountOut = {
 /**
  * CashFlowOut
  *
- * Income and spending in the reporting currency; spending is positive.
+ * Income and spending in the report currency; spending is positive.
  */
 export type CashFlowOut = {
     /**
@@ -748,6 +748,10 @@ export type CashFlowOut = {
      * Categories
      */
     categories: Array<CashFlowCategoryOut>;
+    /**
+     * Currency
+     */
+    currency: string;
     /**
      * End
      */
@@ -1949,7 +1953,7 @@ export type IncomeEntryOut = {
 /**
  * IncomeOut
  *
- * What came in over a range, in the reporting currency.
+ * What came in over a range, in the report currency.
  */
 export type IncomeOut = {
     /**
@@ -1960,6 +1964,10 @@ export type IncomeOut = {
      * Categories
      */
     categories: Array<IncomeCategoryOut>;
+    /**
+     * Currency
+     */
+    currency: string;
     /**
      * End
      */
@@ -2587,7 +2595,7 @@ export type SpendingEntryOut = {
 /**
  * SpendingOut
  *
- * What went out over a range, in the reporting currency.
+ * What went out over a range, in the report currency.
  */
 export type SpendingOut = {
     /**
@@ -2598,6 +2606,10 @@ export type SpendingOut = {
      * Categories
      */
     categories: Array<SpendingCategoryOut>;
+    /**
+     * Currency
+     */
+    currency: string;
     /**
      * End
      */
@@ -4200,6 +4212,10 @@ export type GetCashFlowData = {
          * Bucket
          */
         bucket?: 'day' | 'week' | 'month';
+        /**
+         * Currency
+         */
+        currency?: string | null;
     };
     url: '/api/v1/finance/cash-flow';
 };
@@ -4565,6 +4581,10 @@ export type GetIncomeData = {
          * Category
          */
         category?: string | null;
+        /**
+         * Currency
+         */
+        currency?: string | null;
     };
     url: '/api/v1/finance/income';
 };
@@ -4804,6 +4824,10 @@ export type GetSpendingData = {
          * Category
          */
         category?: string | null;
+        /**
+         * Currency
+         */
+        currency?: string | null;
     };
     url: '/api/v1/finance/spending';
 };

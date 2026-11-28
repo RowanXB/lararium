@@ -1417,7 +1417,7 @@
         "type": "object"
       },
       "CashFlowOut": {
-        "description": "Income and spending in the reporting currency; spending is positive.",
+        "description": "Income and spending in the report currency; spending is positive.",
         "properties": {
           "bucket": {
             "enum": [
@@ -1434,6 +1434,10 @@
             },
             "title": "Categories",
             "type": "array"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
           },
           "end": {
             "format": "date",
@@ -1490,6 +1494,7 @@
           "start",
           "end",
           "bucket",
+          "currency",
           "income",
           "spending",
           "net",
@@ -4158,7 +4163,7 @@
         "type": "object"
       },
       "IncomeOut": {
-        "description": "What came in over a range, in the reporting currency.",
+        "description": "What came in over a range, in the report currency.",
         "properties": {
           "bucket": {
             "enum": [
@@ -4175,6 +4180,10 @@
             },
             "title": "Categories",
             "type": "array"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
           },
           "end": {
             "format": "date",
@@ -4221,6 +4230,7 @@
           "start",
           "end",
           "bucket",
+          "currency",
           "total",
           "missing_count",
           "periods",
@@ -5385,7 +5395,7 @@
         "type": "object"
       },
       "SpendingOut": {
-        "description": "What went out over a range, in the reporting currency.",
+        "description": "What went out over a range, in the report currency.",
         "properties": {
           "bucket": {
             "enum": [
@@ -5402,6 +5412,10 @@
             },
             "title": "Categories",
             "type": "array"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
           },
           "end": {
             "format": "date",
@@ -5448,6 +5462,7 @@
           "start",
           "end",
           "bucket",
+          "currency",
           "total",
           "missing_count",
           "periods",
@@ -7751,7 +7766,7 @@
     },
     "/api/v1/finance/cash-flow": {
       "get": {
-        "description": "Income and spending by period, category and payee, without the accounts left out of\nreports; defaults to the 365 days up to and including today.",
+        "description": "Income and spending by period, category and payee in the currency (an ISO 4217 code;\nthe reporting currency by default), without the accounts left out of reports; defaults\nto the 365 days up to and including today.",
         "operationId": "get_cash_flow",
         "parameters": [
           {
@@ -7801,6 +7816,22 @@
               ],
               "title": "Bucket",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "currency",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Currency"
             }
           }
         ],
@@ -8329,7 +8360,7 @@
     },
     "/api/v1/finance/income": {
       "get": {
-        "description": "What came in by period, category and entry, without the accounts left out of reports;\ndefaults to the 365 days up to and including today. `category` narrows the entries only\n(\"uncategorised\" for none).",
+        "description": "What came in by period, category and entry in the currency (an ISO 4217 code; the\nreporting currency by default), without the accounts left out of reports; defaults to\nthe 365 days up to and including today. `category` narrows the entries only\n(\"uncategorised\" for none).",
         "operationId": "get_income",
         "parameters": [
           {
@@ -8412,6 +8443,22 @@
                 }
               ],
               "title": "Category"
+            }
+          },
+          {
+            "in": "query",
+            "name": "currency",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Currency"
             }
           }
         ],
@@ -8766,7 +8813,7 @@
     },
     "/api/v1/finance/spending": {
       "get": {
-        "description": "What went out by period, category and entry, without the accounts left out of reports;\ndefaults to the 365 days up to and including today. `category` narrows the entries only\n(\"uncategorised\" for none).",
+        "description": "What went out by period, category and entry in the currency (an ISO 4217 code; the\nreporting currency by default), without the accounts left out of reports; defaults to\nthe 365 days up to and including today. `category` narrows the entries only\n(\"uncategorised\" for none).",
         "operationId": "get_spending",
         "parameters": [
           {
@@ -8849,6 +8896,22 @@
                 }
               ],
               "title": "Category"
+            }
+          },
+          {
+            "in": "query",
+            "name": "currency",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Currency"
             }
           }
         ],

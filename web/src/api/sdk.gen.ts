@@ -458,8 +458,9 @@ export const recordSnapshot = <ThrowOnError extends boolean = false>(options: Op
 /**
  * Get Cash Flow
  *
- * Income and spending by period, category and payee, without the accounts left out of
- * reports; defaults to the 365 days up to and including today.
+ * Income and spending by period, category and payee in the currency (an ISO 4217 code;
+ * the reporting currency by default), without the accounts left out of reports; defaults
+ * to the 365 days up to and including today.
  */
 export const getCashFlow = <ThrowOnError extends boolean = false>(options?: Options<GetCashFlowData, ThrowOnError>): RequestResult<GetCashFlowResponses, GetCashFlowErrors, ThrowOnError> => (options?.client ?? client).get<GetCashFlowResponses, GetCashFlowErrors, ThrowOnError>({ url: '/api/v1/finance/cash-flow', ...options });
 
@@ -563,8 +564,9 @@ export const rollbackImport = <ThrowOnError extends boolean = false>(options: Op
 /**
  * Get Income
  *
- * What came in by period, category and entry, without the accounts left out of reports;
- * defaults to the 365 days up to and including today. `category` narrows the entries only
+ * What came in by period, category and entry in the currency (an ISO 4217 code; the
+ * reporting currency by default), without the accounts left out of reports; defaults to
+ * the 365 days up to and including today. `category` narrows the entries only
  * ("uncategorised" for none).
  */
 export const getIncome = <ThrowOnError extends boolean = false>(options?: Options<GetIncomeData, ThrowOnError>): RequestResult<GetIncomeResponses, GetIncomeErrors, ThrowOnError> => (options?.client ?? client).get<GetIncomeResponses, GetIncomeErrors, ThrowOnError>({ url: '/api/v1/finance/income', ...options });
@@ -639,8 +641,9 @@ export const updateFinanceSettings = <ThrowOnError extends boolean = false>(opti
 /**
  * Get Spending
  *
- * What went out by period, category and entry, without the accounts left out of reports;
- * defaults to the 365 days up to and including today. `category` narrows the entries only
+ * What went out by period, category and entry in the currency (an ISO 4217 code; the
+ * reporting currency by default), without the accounts left out of reports; defaults to
+ * the 365 days up to and including today. `category` narrows the entries only
  * ("uncategorised" for none).
  */
 export const getSpending = <ThrowOnError extends boolean = false>(options?: Options<GetSpendingData, ThrowOnError>): RequestResult<GetSpendingResponses, GetSpendingErrors, ThrowOnError> => (options?.client ?? client).get<GetSpendingResponses, GetSpendingErrors, ThrowOnError>({ url: '/api/v1/finance/spending', ...options });

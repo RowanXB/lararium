@@ -5,7 +5,7 @@ that are not refunds (a refund is negative spending there, never income), money 
 a hidden account among them, and groups them, so its total is the cash-flow report's income.
 An entry is the positive flows of one transaction and instrument added up, in the source's
 instrument (a reward of 0.00012 BTC is one entry) beside its value in the
-reporting currency. An entry without a price or an FX rate is listed with no amount and left
+report currency. An entry without a price or an FX rate is listed with no amount and left
 out of every total, as the cash-flow report leaves out such a flow (income-categories design
 §4.5).
 
@@ -34,6 +34,7 @@ from lararium.modules.finance.cashflow import (
     periods_of,
 )
 from lararium.modules.finance.owner_categories import UNCATEGORISED, known_owner_categories
+from lararium.modules.finance.report_currency import ReportCurrency, report_currency
 
 
 @dataclass(frozen=True)
@@ -59,7 +60,7 @@ class IncomeEntry:
     counterparty_name: str | None
     quantity: Decimal  # in the instrument the source gave
     instrument: str  # its code: a currency or an asset's symbol
-    amount: Decimal | None  # in the reporting currency; None without a price or FX rate
+    amount: Decimal | None  # in the report currency; None without a price or FX rate
     source_category: str | None
     income_kind: str | None
     owner_category: str | None
@@ -72,6 +73,7 @@ class IncomeReport:
     start: date
     end: date
     bucket: Bucket
+    currency: str  # the report currency's code
     total: Decimal
     missing_count: int  # entries left out of the totals for lack of a price or an FX rate
     periods: list[IncomePeriod]  # every period of the range, in order
@@ -137,14 +139,20 @@ async def income_report(
     excluded: Collection[UUID] = (),
     account_id: UUID | None = None,
     category: str | None = None,
+    *,
+    currency: ReportCurrency | None = None,
 ) -> IncomeReport:
     """What came in from start to end, both included.
 
     `account_id` narrows everything to one account's entries. `category` narrows the listed
-    entries only, never the totals: "uncategorised" picks those with no category.
+    entries only, never the totals: "uncategorised" picks those with no category. Amounts
+    are in the currency, by default the setting.
     """
+    currency = currency or await report_currency(session, None)
     positive = [
-        f for f in await flows(session, start, end, excluded) if f.quantity > 0 and not f.refund
+        f
+        for f in await flows(session, start, end, excluded, currency_id=currency.id)
+        if f.quantity > 0 and not f.refund
     ]
     if account_id is not None:
         positive = [f for f in positive if f.account_id == account_id]
@@ -175,6 +183,7 @@ async def income_report(
         start=start,
         end=end,
         bucket=bucket,
+        currency=currency.code,
         total=sum(by_period.values(), Decimal(0)),
         missing_count=missing_count,
         periods=[

@@ -364,11 +364,12 @@ class CashFlowHiddenAccountOut(_Out):
 
 
 class CashFlowOut(_Out):
-    """Income and spending in the reporting currency; spending is positive."""
+    """Income and spending in the report currency; spending is positive."""
 
     start: date
     end: date
     bucket: Bucket
+    currency: str  # the report currency's ISO 4217 code
     income: DecimalStr
     spending: DecimalStr
     net: DecimalStr
@@ -402,7 +403,7 @@ class IncomeEntryOut(_Out):
     counterparty_name: str | None
     quantity: DecimalStr  # in the instrument the source gave
     instrument: str  # a currency code or an asset's symbol
-    amount: DecimalStr | None  # reporting currency; None without a price or FX rate
+    amount: DecimalStr | None  # report currency; None without a price or FX rate
     source_category: str | None
     income_kind: str | None
     owner_category: str | None
@@ -411,11 +412,12 @@ class IncomeEntryOut(_Out):
 
 
 class IncomeOut(_Out):
-    """What came in over a range, in the reporting currency."""
+    """What came in over a range, in the report currency."""
 
     start: date
     end: date
     bucket: Bucket
+    currency: str  # the report currency's ISO 4217 code
     total: DecimalStr
     missing_count: int
     periods: list[IncomePeriodOut]
@@ -447,7 +449,7 @@ class SpendingEntryOut(_Out):
     counterparty_name: str | None
     quantity: DecimalStr  # in the instrument the source gave; same sign as amount
     instrument: str  # a currency code or an asset's symbol
-    amount: DecimalStr | None  # reporting currency; None without a price or FX rate
+    amount: DecimalStr | None  # report currency; None without a price or FX rate
     source_category: str | None
     owner_category: str | None
     category: str | None  # the effective category
@@ -456,11 +458,12 @@ class SpendingEntryOut(_Out):
 
 
 class SpendingOut(_Out):
-    """What went out over a range, in the reporting currency."""
+    """What went out over a range, in the report currency."""
 
     start: date
     end: date
     bucket: Bucket
+    currency: str  # the report currency's ISO 4217 code
     total: DecimalStr
     missing_count: int
     periods: list[SpendingPeriodOut]
