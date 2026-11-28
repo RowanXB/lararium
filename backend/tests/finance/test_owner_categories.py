@@ -23,6 +23,7 @@ from lararium.modules.finance.ledger import (
 )
 from lararium.modules.finance.owner_categories import (
     OWNER_CATEGORY_SQL,
+    RESERVED_CATEGORIES,
     known_owner_categories,
     normalise_category,
     set_owner_category,
@@ -48,6 +49,14 @@ def test_normalise_category_refuses(text_in: str) -> None:
 def test_reserved_gain_categories(text_in: str) -> None:
     with pytest.raises(FinanceValidationError, match="report's own"):
         normalise_category(text_in)
+
+
+@pytest.mark.parametrize("reserved", sorted(RESERVED_CATEGORIES))
+def test_every_reserved_category_refused(reserved: str) -> None:
+    """Each reserved key is refused, uncategorised as no category, the rest as the report's."""
+    message = "stands for no category" if reserved == "uncategorised" else "report's own"
+    with pytest.raises(FinanceValidationError, match=message):
+        normalise_category(reserved.upper())
 
 
 async def test_normalise_category_accepts_the_longest() -> None:

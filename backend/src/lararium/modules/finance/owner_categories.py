@@ -51,13 +51,11 @@ def normalise_category(text: str) -> str:
         raise FinanceValidationError(
             f"a category is 1 to {MAX_CATEGORY_LENGTH} characters after trimming"
         )
-    if category == UNCATEGORISED:
+    if category in RESERVED_CATEGORIES:
         raise FinanceValidationError(
             f'"{UNCATEGORISED}" stands for no category, so it cannot be one; clear it instead'
-        )
-    if category in GAIN_CATEGORIES:
-        raise FinanceValidationError(
-            f'"{category}" is the report\'s own category for gains, so it cannot be one'
+            if category == UNCATEGORISED
+            else f'"{category}" is the report\'s own category for gains, so it cannot be one'
         )
     return category
 
