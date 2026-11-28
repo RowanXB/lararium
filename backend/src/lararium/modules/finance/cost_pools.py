@@ -36,7 +36,9 @@ away from zero, as gains rounds them.
 
 A hybrid account's snapshot drift (a drift leg, holding_events) is replayed in booking order
 as an arrival or a departure in kind: what it adds is of unknown cost, what it removes takes
-average cost from the known and unknown parts in proportion, with no sale.
+average cost from the known and unknown parts in proportion, with no sale. A snapshot's drift
+legs are netted per holding first: one that counted a trade before the trade's booking day
+has a leg on each day, which cancel here (the gains still count each leg on its own day).
 """
 
 from collections import defaultdict
@@ -184,13 +186,19 @@ class _Replay:
         shares = fee_shares(txn, values)
         swapped = {leg.position for leg in swap_legs(txn) or ()}
         moved = self._transfers(txn)
+        # A snapshot's drift, netted per holding: a snapshot that counted a trade before its
+        # booking day has a leg on each day, and together they change nothing.
+        drift: defaultdict[HoldingKey, Decimal] = defaultdict(Decimal)
         for leg in txn.legs:
-            if not _pooled(leg) or leg.position in moved:
+            if _pooled(leg) and leg.drift:
+                drift[_key(leg)] += leg.quantity
+        for held, quantity in drift.items():
+            self.in_kind(held, quantity)
+        for leg in txn.legs:
+            if not _pooled(leg) or leg.position in moved or leg.drift:
                 continue
             value = values[leg.position]
-            if leg.drift:  # a snapshot's drift
-                self.in_kind(_key(leg), leg.quantity)
-            elif leg.position in fee_positions and leg.quantity < 0:  # a coin paid as a trade fee
+            if leg.position in fee_positions and leg.quantity < 0:  # a coin paid as a trade fee
                 self._dispose(txn, leg, None if value is None else -value, _ZERO)
             elif leg.unit is not None and not leg.is_fee:  # a buy or a sell
                 fee = shares.get(leg.position, _ZERO) if fee_known else None

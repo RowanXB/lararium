@@ -620,3 +620,32 @@ def test_drift_adds_unknown_and_removes_at_average():
     # 1.5 held, a third unknown; half of it goes, half of each part.
     assert pools[key(HYBRID, ACME)] == Pool(Decimal("0.75"), Decimal("0.25"), Decimal(50))
     assert sales == []
+
+
+def test_drift_netted_per_holding():
+    """A snapshot that counted a trade before the trade was booked has a drift leg on its
+    own day and the opposite leg on the trade's booking day. The pools net the snapshot's
+    legs per holding, so it changes no pool: 10 held at a cost of 100 and 5 bought at 10 are
+    15 of known cost 150, none of it unknown. The legs stay apart for the gains."""
+    prices = Prices(GBP, {ACME: Decimal(10)})
+    snapped, booked = DAY + timedelta(days=9), DAY + timedelta(days=11)
+    drift = txn(
+        snapped,
+        P(HYBRID, ACME, 5, drift=True),
+        P(HYBRID, ACME, -5, day=booked, drift=True),
+        prices=prices,
+    )
+    bought = txn(
+        booked,
+        P(HYBRID, ACME, 5, unit=10, unit_in=GBP),
+        P(HYBRID, GBP, -50),
+        prices=prices,
+    )
+    opened = txn(
+        DAY, P(HYBRID, ACME, 10, unit=10, unit_in=GBP), P(HYBRID, GBP, -100), prices=prices
+    )
+
+    pools, sales = replay([opened, drift, bought], GBP)
+    assert pools[key(HYBRID, ACME)] == Pool(Decimal(15), ZERO, Decimal(150))
+    assert sales == []
+    assert [leg.day for leg in drift.legs] == [snapped, booked]
