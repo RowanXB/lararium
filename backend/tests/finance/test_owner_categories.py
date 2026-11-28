@@ -44,6 +44,12 @@ def test_normalise_category_refuses(text_in: str) -> None:
         normalise_category(text_in)
 
 
+@pytest.mark.parametrize("text_in", ["investment", "Investment", " FX ", "fx", "INVESTMENT "])
+def test_reserved_gain_categories(text_in: str) -> None:
+    with pytest.raises(FinanceValidationError, match="report's own"):
+        normalise_category(text_in)
+
+
 async def test_normalise_category_accepts_the_longest() -> None:
     assert normalise_category("x" * 64) == "x" * 64
 
