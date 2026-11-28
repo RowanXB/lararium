@@ -20,7 +20,15 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from lararium.modules.finance.flow_postings import CORPORATE_ACTION_SQL
+from lararium.modules.finance.flow_postings import (
+    CORPORATE_ACTION_SQL,
+    FEE_MIRROR_SQL,
+    FLOW_POSTING_SQL,
+    HIDDEN_LEGS_SQL,
+    TRADE_SQL,
+    flow_bindparams,
+    flow_params,
+)
 from lararium.modules.finance.system_accounts import system_account_ids
 from lararium.modules.finance.valuation import (
     HIDDEN_TRANSFER_SQL,
@@ -53,6 +61,12 @@ class Leg:
     # legs are valued together, and each leg counts in the period holding its day (none, if
     # no period does).
     day: date
+    # Of its own row's transaction, as the flow SQL decides (flow_postings), so the gains and
+    # cashflow.flows read one definition: a flow's posting (FLOW_POSTING_SQL), a fee's
+    # mirror (FEE_MIRROR_SQL), and whether that transaction is a trade (TRADE_SQL).
+    flow: bool
+    fee_mirror: bool
+    trade: bool
 
 
 @dataclass(frozen=True)
@@ -118,8 +132,11 @@ _SIDE_SQL = (
 # a holding, in booking order, each with its instrument's and its unit's value on the day.
 # An IBKR corporate action is read whole: every row of an action (in its IBKR account) with
 # a row booked first..last, those booked outside the range too, so its legs still cancel.
+# Each posting carries the flow SQL's verdicts on it, within its own row's transaction.
 _LEGS = (
-    """
+    "with"
+    + HIDDEN_LEGS_SQL
+    + """
     select * from (
       select l.*, bool_or(l.side in ('holding', 'snapshots'))
           over (partition by l.transaction_id) as moves_holding
@@ -134,6 +151,13 @@ _LEGS = (
           p.instrument_id, i.symbol, i.kind::text as kind, p.quantity,
           coalesce(p.cost_per_unit, p.price_per_unit) as unit, ui.id as unit_instrument_id,
           p.cost_per_unit is not null as unit_is_cost, p.is_fee,
+          """
+    + FLOW_POSTING_SQL
+    + " as flow, "
+    + FEE_MIRROR_SQL
+    + " as fee_mirror, "
+    + TRADE_SQL
+    + """ as trade,
           """
     + _SIDE_SQL
     + """ as side,
@@ -184,6 +208,9 @@ def _leg(row: Row[Any], position: int) -> Leg:
         market=row.market,
         unit_market=row.unit_market,
         day=row.booking_date,
+        flow=row.flow,
+        fee_mirror=row.fee_mirror,
+        trade=row.trade,
     )
 
 
@@ -214,16 +241,14 @@ async def load_events(
     system = await system_account_ids(session)
     rows = await session.execute(
         text(_LEGS).bindparams(
-            bindparam("excluded", type_=ARRAY(PG_UUID(as_uuid=True))),
-            bindparam("in_transit", type_=PG_UUID(as_uuid=True)),
+            *flow_bindparams(),
             bindparam("opening", type_=PG_UUID(as_uuid=True)),
             bindparam("currency", type_=PG_UUID(as_uuid=True)),
             bindparam("first", type_=Date),
             bindparam("last", type_=Date),
         ),
-        {
-            "excluded": list(excluded),
-            "in_transit": system.get("in_transit"),
+        flow_params(system, excluded)
+        | {
             "opening": system.get("opening_balances"),
             "currency": currency_id,
             "first": first,

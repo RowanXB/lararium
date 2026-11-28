@@ -50,9 +50,12 @@ from lararium.modules.finance.flow_postings import (
     HIDDEN_ACCOUNT_SQL,
     HIDDEN_LEGS_SQL,
     MOVE_SQL,
+    flow_bindparams,
+    flow_params,
 )
 from lararium.modules.finance.owner_categories import OWNER_CATEGORY_SQL
 from lararium.modules.finance.report_currency import ReportCurrency, report_currency
+from lararium.modules.finance.report_scale import REPORT_PLACES
 from lararium.modules.finance.system_accounts import system_account_ids
 from lararium.modules.finance.valuation import UNIT_VALUE_LATERAL, require_series_range
 
@@ -138,14 +141,8 @@ class CashFlow:
     hidden_accounts: list[HiddenAccountTotal]  # by name; their moves are flows like any other
 
 
-# Every amount, and every split's share of one, is rounded once to this many places. Postgres
-# gives a product all its digits: an inverse FX rate (1 / rate) has twenty, and times a coin's
-# eight places and a price the amount is past Decimal's 28 significant digits; so is a third
-# of an amount. Adding such amounts rounds, at different points when summing by period and by
-# category, so the two would not add up to the same total. With a fixed scale every sum is
-# exact while totals stay below 10**16.
-_PLACES = 12
-_SHARE_UNIT = Decimal(1).scaleb(-_PLACES)
+# Each amount and share is rounded once to the reports' scale (report_scale).
+_SHARE_UNIT = Decimal(1).scaleb(-REPORT_PLACES)
 
 # Each flow valued on its booking day, once per instrument and day, not once per posting, in
 # the currency bound as `:currency`: money at the day's FX rate, another asset as net worth
@@ -193,7 +190,7 @@ _FLOWS = (
       coalesce(own.id, sender.id) as account_id, coalesce(own.name, sender.name) as account_name,
       base.instrument_id, i.symbol as instrument_code, base.quantity,
       round(base.quantity * valuations.unit_value, """
-    + str(_PLACES)
+    + str(REPORT_PLACES)
     + """) as amount,
       coalesce(base.owner_category,
                case when base.quantity > 0 and not base.refund then base.income_kind end,
@@ -314,23 +311,11 @@ async def flows(
     if currency_id is None:
         currency_id = (await report_currency(session, None)).id
     system = await system_account_ids(session)
-    opening = system.get("opening_balances")
-    uuids = ARRAY(PG_UUID(as_uuid=True))
     rows = await session.execute(
         text(_FLOWS).bindparams(
-            bindparam("skipped", type_=uuids),
-            bindparam("excluded", type_=uuids),
-            bindparam("in_transit", type_=PG_UUID(as_uuid=True)),
-            bindparam("currency", type_=PG_UUID(as_uuid=True)),
+            *flow_bindparams(), bindparam("currency", type_=PG_UUID(as_uuid=True))
         ),
-        {
-            "start": start,
-            "end": end,
-            "skipped": [] if opening is None else [opening],
-            "excluded": list(excluded),
-            "in_transit": system.get("in_transit"),
-            "currency": currency_id,
-        },
+        {"start": start, "end": end, "currency": currency_id} | flow_params(system, excluded),
     )
     return [Flow(**row) for row in rows.mappings()]
 

@@ -25,7 +25,42 @@ The fragments are spliced into a raw `text()` query that binds `:excluded` (the 
 accounts' ids), `:skipped` (Opening balances, or none) and `:in_transit`, and in which the
 posting, its account, its instrument and its transaction are aliased `p`, `a`, `i` and `t`.
 HIDDEN_LEGS_SQL is a common table expression to put after `with` (or a comma) before them.
+`flow_bindparams` and `flow_params` bind the three, as every query using the fragments must.
 """
+
+from collections.abc import Collection, Mapping
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import BindParameter, bindparam
+from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+
+from lararium.modules.finance.system_accounts import SystemAccountKey
+
+
+def flow_bindparams() -> tuple[BindParameter[Any], ...]:
+    """The types of the fragments' `:skipped`, `:excluded` and `:in_transit`."""
+    uuids = ARRAY(PG_UUID(as_uuid=True))
+    return (
+        bindparam("skipped", type_=uuids),
+        bindparam("excluded", type_=uuids),
+        bindparam("in_transit", type_=PG_UUID(as_uuid=True)),
+    )
+
+
+def flow_params(
+    system: Mapping[SystemAccountKey, UUID], excluded: Collection[UUID]
+) -> dict[str, Any]:
+    """The fragments' `:skipped` (Opening balances: where an account's history starts is not
+    income), `:excluded` and `:in_transit`, from the system accounts' ids by key."""
+    opening = system.get("opening_balances")
+    return {
+        "skipped": [] if opening is None else [opening],
+        "excluded": list(excluded),
+        "in_transit": system.get("in_transit"),
+    }
+
 
 # Each side of a transfer to or from a hidden account, with that hidden account: one per
 # transaction, should it be a side of several, the first by id.

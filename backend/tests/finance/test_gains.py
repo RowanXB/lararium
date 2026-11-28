@@ -112,7 +112,9 @@ class P:  # a posting to build a leg from
     unit_in: UUID | None = None
     fee: bool = False
     day: date | None = None  # the transaction's, unless given
-    flow: bool = False  # what cashflow.flows counts (the property tests' own account)
+    # The flow SQL's verdicts, which the loader puts on each leg: here, the tests' own say.
+    flow: bool = False
+    mirror: bool = False
 
 
 _ids = itertools.count(1000)
@@ -126,6 +128,7 @@ def txn(
     corporate_action: str | None = None,
 ) -> Txn:
     legs: list[LegRow] = []
+    trade = any(KIND[p.instrument] != "fiat" and p.unit is not None for p in postings)
     for position, p in enumerate(postings):
         leg_day = p.day or day
         legs.append(
@@ -143,6 +146,9 @@ def txn(
                 market=prices.on(p.instrument, leg_day),
                 unit_market=prices.on(p.unit_in, leg_day),
                 day=leg_day,
+                flow=p.flow,
+                fee_mirror=p.mirror,
+                trade=trade,
             )
         )
     return Txn(
@@ -232,7 +238,7 @@ def test_buy_at_market_no_gain(quantity: Decimal, price: Decimal, fx: Decimal, f
         P(BROKER, ACME, quantity, unit=price, unit_in=USD),
         P(BROKER, USD, -quantity * price),
         P(BROKER, USD, -fee, fee=True),
-        P(UNASSIGNED, USD, fee),
+        P(UNASSIGNED, USD, fee, mirror=True),
         prices=prices,
     )
     events = book([buy], prices, [BEFORE, DAY], opening={key(BROKER, USD): 100000})
@@ -257,7 +263,7 @@ def test_sell_at_market_realises_nothing_extra(
         P(BROKER, ACME, -quantity, unit=price, unit_in=USD),
         P(BROKER, USD, quantity * price),
         P(BROKER, USD, -fee, fee=True),
-        P(UNASSIGNED, USD, fee),
+        P(UNASSIGNED, USD, fee, mirror=True),
         prices=prices,
     )
     events = book(
@@ -308,13 +314,13 @@ def test_merger_legs_cancel():
     values = leg_values(merger, GBP)
     held = [leg.position for leg in merger.legs if leg.side == "holding"]
     assert sum(values[p] or 0 for p in held) == 0
-    # The cash at FX, the old shares at market; the new shares take the rest.
-    assert [values[p] for p in held] == [-2400, 1840, 560]
+    # What arrives at market (the cash at FX); the old shares are worth that.
+    assert [values[p] for p in held] == [-2480, 1920, 560]
     gains = compute_gains(
         book([merger], prices, [BEFORE, DAY], opening={key(BROKER, ACME): 100}), [(DAY, DAY)]
     )
     assert gains.reconciliation == NO_PARTS
-    assert amounts(gains) == {key(BROKER, NEWCO): 1920 - 1840}
+    assert amounts(gains) == {key(BROKER, ACME): 2480 - 2400}
 
 
 def test_reward_counted_once():
@@ -322,7 +328,7 @@ def test_reward_counted_once():
     reward = txn(
         DAY,
         P(WALLET, BTC, "0.00123"),
-        P(INCOME, BTC, "-0.00123"),
+        P(INCOME, BTC, "-0.00123", flow=True),
         prices=prices,
         income_kind="reward",
     )
@@ -389,7 +395,7 @@ def test_fee_charged_to_traded_holding():
         P(BROKER, ACME, 10, unit=100, unit_in=USD),
         P(BROKER, USD, -1000),
         P(BROKER, USD, -2, fee=True),
-        P(UNASSIGNED, USD, 2),
+        P(UNASSIGNED, USD, 2, mirror=True),
         prices=prices,
     )
     events = book([buy], prices, [BEFORE, END], opening={key(BROKER, USD): 5000})
@@ -408,7 +414,7 @@ def test_bnb_fee_not_bnb_loss():
         P(EXCHANGE, BTC, "0.01", unit=60000, unit_in=USDT),
         P(EXCHANGE, USDT, -600),
         P(EXCHANGE, BNB, "-0.002", fee=True),
-        P(UNASSIGNED, BNB, "0.002"),
+        P(UNASSIGNED, BNB, "0.002", mirror=True),
         prices=prices,
     )
     events = book(
@@ -484,7 +490,7 @@ def test_trade_rounding_flow_is_not_a_gain():
         DAY,
         P(BROKER, ACME, 3, unit="33.333", unit_in=USD),
         P(BROKER, USD, "-100.00"),
-        P(UNASSIGNED, USD, "0.001"),
+        P(UNASSIGNED, USD, "0.001", flow=True),
         prices=prices,
     )
     events = book([buy], prices, [BEFORE, DAY], opening={key(BROKER, USD): 500})
@@ -526,14 +532,19 @@ def test_in_kind_moves_and_coin_fees():
         txn(DAY, P(WALLET, BTC, 2), P(UNASSIGNED, BTC, -2), prices=prices),  # arrival
         txn(DAY, P(WALLET, BTC, "-0.5"), P(HIDDEN, BTC, "0.5"), prices=prices),  # to hidden
         txn(DAY, P(BANK, GBP, 300), P(OPENING, GBP, -300), prices=prices),  # opening balance
-        txn(DAY, P(WALLET, BTC, "-0.01", fee=True), P(UNASSIGNED, BTC, "0.01"), prices=prices),
+        txn(
+            DAY,
+            P(WALLET, BTC, "-0.01", fee=True),
+            P(UNASSIGNED, BTC, "0.01", mirror=True),
+            prices=prices,
+        ),
         # Shares moved in with a fee in cash: the shares are moved in kind, the fee a flow.
         txn(
             DAY,
             P(BROKER, ACME, 4),
             P(UNASSIGNED, ACME, -4),
             P(BROKER, USD, -5, fee=True),
-            P(UNASSIGNED, USD, 5),
+            P(UNASSIGNED, USD, 5, flow=True, mirror=True),
             prices=prices,
         ),
     ]
@@ -548,6 +559,68 @@ def test_in_kind_moves_and_coin_fees():
         unexplained=Decimal(0),
         not_spending=Decimal(0),
     )
+
+
+def test_one_way_transaction_is_no_swap():
+    """Two instruments arriving together (or leaving together) swap nothing for nothing:
+    each is moved in kind at market, and neither gains."""
+    prices = Prices(GBP, {BTC: Decimal(100), ACME: Decimal(50)})
+    arrive = txn(
+        DAY,
+        P(WALLET, BTC, 2),
+        P(WALLET, ACME, 3),
+        P(UNASSIGNED, BTC, -2),
+        P(UNASSIGNED, ACME, -3),
+        prices=prices,
+    )
+    leave = txn(
+        END,
+        P(WALLET, BTC, -1),
+        P(WALLET, ACME, -1),
+        P(HIDDEN, BTC, 1),
+        P(HIDDEN, ACME, 1),
+        prices=prices,
+    )
+
+    assert leg_values(arrive, GBP) == {0: 200, 1: 150, 2: -200, 3: -150}
+    gains = compute_gains(book([arrive, leave], prices, [BEFORE, END]), [(DAY, END)])
+
+    assert gains.gains == []
+    assert gains.reconciliation.moved_in_kind == 350 - 150
+
+
+def test_action_departing_without_price_shares_by_quantity():
+    """A corporate action's arriving security at market; the departing ones, delisted and
+    without a price, share its value by quantity."""
+    prices = Prices(
+        GBP,
+        {
+            ACME: {BEFORE: Decimal(24), DAY: None},
+            FUND: {BEFORE: Decimal(10), DAY: None},
+            NEWCO: Decimal(48),
+        },
+    )
+    action = txn(
+        DAY,
+        P(BROKER, ACME, -30),
+        P(BROKER, FUND, -10),
+        P(BROKER, NEWCO, 40),
+        P(UNASSIGNED, ACME, 30),
+        P(UNASSIGNED, FUND, 10),
+        P(UNASSIGNED, NEWCO, -40),
+        prices=prices,
+        corporate_action="trading212:9",
+    )
+
+    values = leg_values(action, GBP)
+
+    assert [values[p] for p in range(3)] == [-1440, -480, 1920]
+    events = book(
+        [action], prices, [BEFORE, DAY], opening={key(BROKER, ACME): 30, key(BROKER, FUND): 10}
+    )
+    gains = compute_gains(events, [(DAY, DAY)])
+    assert amounts(gains) == {key(BROKER, ACME): 1440 - 720, key(BROKER, FUND): 480 - 100}
+    assert gains.missing_count == 0 and gains.reconciliation == NO_PARTS
 
 
 # A generated ledger over three months, for the properties.
@@ -647,10 +720,11 @@ def stories(draw: st.DrawFn, *, fiat_at_one: bool = False, drift: bool = True) -
                     P(account, USD, -sign * paid),
                 ]
                 if flag:
-                    postings += [P(account, USD, -a, fee=True), P(UNASSIGNED, USD, a)]
+                    postings += [P(account, USD, -a, fee=True), P(UNASSIGNED, USD, a, mirror=True)]
                 if paid != q * unit:
                     # After a fee in its currency it is read as the fee's mirror: no flow.
-                    postings.append(P(UNASSIGNED, USD, sign * (paid - q * unit), flow=not flag))
+                    rounding = sign * (paid - q * unit)
+                    postings.append(P(UNASSIGNED, USD, rounding, flow=not flag, mirror=flag))
                 specs.append(Spec(day, tuple(postings)))
             case "convert":
                 got = a if fiat_at_one else a + unit
@@ -673,7 +747,9 @@ def stories(draw: st.DrawFn, *, fiat_at_one: bool = False, drift: bool = True) -
             case "arrival":
                 specs.append(Spec(day, (P(WALLET, BTC, q), P(UNASSIGNED, BTC, -q))))
             case "coin_fee":
-                specs.append(Spec(day, (P(WALLET, BTC, -q, fee=True), P(UNASSIGNED, BTC, q))))
+                specs.append(
+                    Spec(day, (P(WALLET, BTC, -q, fee=True), P(UNASSIGNED, BTC, q, mirror=True)))
+                )
             case "hidden":
                 specs.append(Spec(day, (P(WALLET, BTC, -q), P(HIDDEN, BTC, q))))
             case "opening":
@@ -739,18 +815,34 @@ def _value(events: Events, day: date) -> Decimal:
 
 
 @settings(max_examples=200)
-@given(story=stories(drift=False))
+@given(story=stories())
 def test_periods_add_up(story: Story):
     events, _ = materialise(story, GBP)
 
     monthly = compute_gains(events, MONTHS)
     whole = compute_gains(events, [(START, LAST)])
 
-    assert amounts(monthly) == amounts(whole)
+    by_month, by_range = amounts(monthly), amounts(whole)
     assert fees(monthly) == fees(whole)
-    assert monthly.reconciliation == whole.reconciliation
     assert monthly.missing_count == whole.missing_count == 0
     assert all(g.amount == r12(g.amount) for g in monthly.gains)
+    m, w = monthly.reconciliation, whole.reconciliation
+    assert (m.moved_in_kind, m.non_trade_coin_fees) == (w.moved_in_kind, w.non_trade_coin_fees)
+    if not story.drift:
+        assert by_month == by_range
+        assert m == w
+        return
+    # The drift is valued at each bucket's end, so only the drifting holding's gain plus its
+    # unexplained adds up; every other holding's gain does on its own, as does every other
+    # unexplained part (a snapshots account's), so the total's difference is that holding's.
+    drifting = key(HYBRID, ACME)
+    assert {k: v for k, v in by_month.items() if k != drifting} == {
+        k: v for k, v in by_range.items() if k != drifting
+    }
+    zero = Decimal(0)
+    assert by_month.get(drifting, zero) + m.unexplained == by_range.get(drifting, zero) + (
+        w.unexplained
+    )
 
 
 @settings(max_examples=200)

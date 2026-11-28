@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy import insert, text
 
 from lararium.modules.finance import models
+from lararium.modules.finance.cashflow import flows
 from lararium.modules.finance.holding_events import (
     Boundary,
     HoldingInfo,
@@ -124,13 +125,14 @@ async def test_trade_legs_and_market(session, run, broker, unassigned, stock, us
     rate = Decimal("0.8")
     assert txn.legs == (
         Leg(0, broker.id, "holding", stock.id, False, Decimal("10"), Decimal("100"), usd.id,
-            True, False, Decimal("110") * rate, rate, day),
+            True, False, Decimal("110") * rate, rate, day, False, False, True),
         Leg(1, broker.id, "holding", usd.id, True, Decimal("-1000"), None, None, False, False,
-            rate, None, day),
+            rate, None, day, False, False, True),
         Leg(2, broker.id, "holding", usd.id, True, Decimal("-1"), None, None, False, True,
-            rate, None, day),
+            rate, None, day, False, False, True),
+        # The commission's mirror: a trade fee's, so no flow.
         Leg(3, unassigned, "outside", usd.id, True, Decimal("1"), None, None, False, False,
-            rate, None, day),
+            rate, None, day, False, True, True),
     )  # fmt: skip
     assert events.holdings == {
         HoldingKey(broker.id, stock.id): HoldingInfo("Broker", "ACME", "equity", "transactions"),
@@ -258,6 +260,101 @@ async def test_in_transit_of_a_hidden_transfer_is_hidden(
         ["holding", "holding"],
         ["holding", "holding"],
     ]
+
+
+async def test_flags_are_the_flow_sql(
+    session, run, make_account, broker, unassigned, stock, usd, gbp
+) -> None:
+    """A leg is a flow's exactly when cashflow.flows returns its posting: a trade's fee
+    mirror is none, a conversion's is one, In transit on a transfer to a hidden account is
+    one, and a hidden account's posting to In transit with no transfer naming it is none
+    (its transaction is wholly on the hidden side)."""
+    in_transit = await run(get_or_create_system_account, "in_transit")
+    pension = await make_account(name="Pension", balance_mode="transactions")
+    day = date(2026, 11, 6)
+    buy = await _post(
+        run,
+        day,
+        [
+            PostingInput(
+                broker.id, stock.id, Decimal("3"), cost_per_unit=Decimal("20"),
+                cost_instrument_id=usd.id,
+            ),
+            PostingInput(broker.id, usd.id, Decimal("-60")),
+            PostingInput(broker.id, usd.id, Decimal("-1"), is_fee=True),
+            PostingInput(unassigned, usd.id, Decimal("1")),
+        ],
+    )  # fmt: skip
+    conversion = await _post(
+        run,
+        day,
+        [
+            PostingInput(broker.id, gbp.id, Decimal("-80")),
+            PostingInput(
+                broker.id, usd.id, Decimal("100"), price_per_unit=Decimal("0.8"),
+                price_instrument_id=gbp.id,
+            ),
+            PostingInput(broker.id, gbp.id, Decimal("-2"), is_fee=True),
+            PostingInput(unassigned, gbp.id, Decimal("2")),
+        ],
+        hour=13,
+    )  # fmt: skip
+    sent = await _post(
+        run,
+        day,
+        [
+            PostingInput(broker.id, gbp.id, Decimal("-50")),
+            PostingInput(in_transit, gbp.id, Decimal("50")),
+        ],
+        hour=14,
+    )
+    await session.execute(
+        insert(models.Transfer).values(
+            from_account_id=broker.id,
+            to_account_id=pension.id,
+            instrument_id=gbp.id,
+            amount=Decimal("50"),
+            status="matched",
+            out_transaction_id=sent.id,
+            opened_at=at(day),
+        )
+    )
+    unnamed = await _post(
+        run,
+        day,
+        [
+            PostingInput(pension.id, gbp.id, Decimal("-30")),
+            PostingInput(in_transit, gbp.id, Decimal("30")),
+        ],
+        hour=15,
+    )
+
+    events = await load_events(session, FIRST, LAST, [], [pension.id], currency_id=gbp.id)
+    found = await flows(session, FIRST, LAST, [pension.id], currency_id=gbp.id)
+
+    legs = {txn.id: txn.legs for txn in events.txns}
+    assert sorted(
+        (txn_id, leg.instrument_id, -leg.quantity)
+        for txn_id, txn_legs in legs.items()
+        for leg in txn_legs
+        if leg.flow
+    ) == sorted((f.transaction_id, f.instrument_id, f.quantity) for f in found)
+    assert [(leg.flow, leg.fee_mirror, leg.trade) for leg in legs[buy.id]] == [
+        (False, False, True),
+        (False, False, True),
+        (False, False, True),
+        (False, True, True),
+    ]
+    assert [(leg.flow, leg.fee_mirror) for leg in legs[conversion.id]][3] == (True, True)
+    assert [(leg.side, leg.flow) for leg in legs[sent.id]] == [
+        ("holding", False),
+        ("hidden", True),
+    ]
+    assert [(leg.side, leg.flow) for leg in legs[unnamed.id]] == [
+        ("hidden", False),
+        ("holding", False),
+    ]
+    assert not any(leg.trade for leg in legs[conversion.id] + legs[sent.id])
 
 
 async def test_hidden_instrument_left_out(session, run, make_account, unassigned, gbp) -> None:

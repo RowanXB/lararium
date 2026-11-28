@@ -14,9 +14,15 @@ to the traded holding, or a part of the reconciliation (moved in kind, a coin sp
 non-trade fee, unexplained). So the holdings' change of value is the gains plus the flows
 plus the parts, exactly.
 
+Which posting is a flow's, a fee's mirror or a trade's is not decided here: each leg carries
+the flow SQL's verdict on it (holding_events, from flow_postings), the one definition.
+
 Amounts are rounded once each, half away from zero as Postgres's round() does, to the
-cash-flow report's scale: a leg's value, a boundary's value, a share of a sum. Everything
-else is a sum of those, so it is exact, and the periods add up to the range.
+reports' scale (report_scale): a leg's value, a boundary's value, a share of a sum.
+Everything else is a sum of those, so it is exact, and the periods add up to the range:
+the gains do, and so does the reconciliation. With a hybrid account's drift they do not
+alone: the drift is valued at each period's end, so a bucket's split between that
+holding's gain and unexplained differs from the range's, while their sum adds up.
 """
 
 from bisect import bisect_right
@@ -28,17 +34,16 @@ from decimal import ROUND_HALF_UP, Decimal, localcontext
 from typing import Literal
 from uuid import UUID
 
-from lararium.modules.finance.cashflow import _PLACES  # pyright: ignore[reportPrivateUsage]
 from lararium.modules.finance.holding_events import Boundary, Events, HoldingKey, Leg, Txn
+from lararium.modules.finance.report_scale import REPORT_PLACES
 
 Category = Literal["investment", "fx"]
 
-_UNIT = Decimal(1).scaleb(-_PLACES)
+_UNIT = Decimal(1).scaleb(-REPORT_PLACES)
 # Enough digits that a product of a quantity, a unit and a rate (an inverse rate has twenty)
 # is exact before it is rounded once.
 _PRECISION = 100
 _HELD = ("holding", "snapshots")
-_ACROSS = ("outside", "hidden")
 _ZERO = Decimal(0)
 
 
@@ -108,49 +113,29 @@ def _unit_value(leg: Leg, report_currency_id: UUID) -> Decimal | None:
     return _times(leg.quantity * leg.unit, leg.unit_market)
 
 
-def _is_trade(txn: Txn) -> bool:
-    """A leg with a unit on an instrument other than money (flow_postings.TRADE_SQL)."""
-    return any(not leg.fiat and leg.unit is not None for leg in txn.legs)
-
-
-def _is_fee_mirror(txn: Txn, leg: Leg) -> bool:
-    """flow_postings.FEE_MIRROR_SQL: no fee, in the instrument of a fee on another account
-    positioned before it."""
-    return not leg.is_fee and any(
-        fee.is_fee
-        and fee.instrument_id == leg.instrument_id
-        and fee.account_id != leg.account_id
-        and fee.position < leg.position
-        for fee in txn.legs
-    )
-
-
-def _is_flow(txn: Txn, leg: Leg, trade: bool) -> bool:
-    """The leg is a flow's posting, as flow_postings.FLOW_POSTING_SQL decides: money, or any
-    asset in an income-kind transaction, on an account outside the reports or hidden; not a
-    trade fee's mirror, nor a corporate action's posting other than a fee's mirror."""
-    if leg.side not in _ACROSS or not (leg.fiat or txn.income_kind is not None):
-        return False
-    mirror = _is_fee_mirror(txn, leg)
-    if trade and mirror:
-        return False
-    return not (txn.corporate_action is not None and not mirror)
-
-
 def _swap(txn: Txn) -> list[Leg] | None:
-    """A transaction's non-fee legs on holdings, when they are in two or more instruments."""
+    """A transaction's non-fee legs on holdings, when they are in two or more instruments
+    and something is swapped for something: a corporate action, or legs both arriving and
+    departing. Two instruments arriving (or leaving) together are each moved in kind."""
     legs = [leg for leg in txn.legs if leg.side in _HELD and not leg.is_fee]
-    return legs if len({leg.instrument_id for leg in legs}) >= 2 else None
+    if len({leg.instrument_id for leg in legs}) < 2:
+        return None
+    if txn.corporate_action is not None:
+        return legs
+    both = any(leg.quantity > 0 for leg in legs) and any(leg.quantity < 0 for leg in legs)
+    return legs if both else None
 
 
 def _trade_targets(txn: Txn) -> list[Leg]:
     """The legs a trade's fees are charged to: on holdings, not money, with a unit."""
-    if not _is_trade(txn):
-        return []
     return [
         leg
         for leg in txn.legs
-        if leg.side in _HELD and not leg.fiat and leg.unit is not None and not leg.is_fee
+        if leg.trade
+        and leg.side in _HELD
+        and not leg.fiat
+        and leg.unit is not None
+        and not leg.is_fee
     ]
 
 
@@ -158,7 +143,7 @@ def _trade_fees(txn: Txn) -> list[Leg]:
     """A trade's fees paid from a holding (§4.3), when it has a leg to charge them to."""
     if not _trade_targets(txn):
         return []
-    return [leg for leg in txn.legs if leg.is_fee and leg.side in _HELD]
+    return [leg for leg in txn.legs if leg.trade and leg.is_fee and leg.side in _HELD]
 
 
 def leg_values(txn: Txn, report_currency_id: UUID) -> dict[int, Decimal | None]:
@@ -189,15 +174,15 @@ def _value_swap(
 ) -> None:
     """A swap's legs, valued so they add up to what the transaction's flows bring in (zero,
     unless the source posts a rounding as a flow), in §4.2's order: the report currency at
-    its quantity; a leg with a unit by it (and, in a corporate action, money at its rate:
-    the cash is the departing security's proceeds); then, if any leg is left, a departing
-    one at market while arriving ones are left; the legs left take the rest, shared by
-    their market value. With none left, the last leg valued by its unit takes the residual."""
-    trade = _is_trade(txn)
+    its quantity; a leg with a unit by it. Then, in a corporate action, every arriving leg
+    at market (cash at FX, securities at their price), the departing legs taking the rest
+    (with none, the arriving securities). Else a departing leg at market while arriving
+    legs are left, and the legs left take the rest. The rest is shared by market value. With
+    no leg left, the last leg valued by its unit takes the residual."""
     target = _total(
         -value if (value := _market_value(leg, report_currency_id)) is not None else None
         for leg in txn.legs
-        if _is_flow(txn, leg, trade) and not _is_fee_mirror(txn, leg)
+        if leg.flow and not leg.fee_mirror
     )
     fixed: dict[int, Decimal | None] = {}
     by_unit: list[Leg] = []
@@ -208,35 +193,41 @@ def _value_swap(
         elif leg.unit is not None:
             fixed[leg.position] = _unit_value(leg, report_currency_id)
             by_unit.append(leg)
-        elif leg.fiat and txn.corporate_action is not None:
-            fixed[leg.position] = _market_value(leg, report_currency_id)
         else:
             left.append(leg)
 
-    if not left:
-        values.update(fixed)
-        known = _total(fixed.values())
+    if txn.corporate_action is not None:
+        rest = [leg for leg in left if leg.quantity < 0] or [leg for leg in left if not leg.fiat]
+        # A delisted security has no price left: what departs then shares by quantity.
+        weights = _weights(rest) or [leg.quantity for leg in rest]
+    else:
+        rest = [leg for leg in left if leg.quantity > 0] or left
+        weights = _weights(rest)
+    taking = {leg.position for leg in rest}
+    for leg in left:
+        if leg.position not in taking:
+            fixed[leg.position] = _market_value(leg, report_currency_id)
+    values.update(fixed)
+    known = _total(fixed.values())
+
+    if not rest:
         if known is not None and target is not None and known != target:
             last = (by_unit or swap)[-1]
             values[last.position] = (fixed[last.position] or _ZERO) + target - known
         return
-
-    arriving = [leg for leg in left if leg.quantity > 0]
-    rest = arriving or left
-    if arriving:
-        for leg in left:
-            if leg.quantity < 0:
-                fixed[leg.position] = _market_value(leg, report_currency_id)
-    values.update(fixed)
-    known = _total(fixed.values())
-    weights = [None if leg.market is None else leg.quantity * leg.market for leg in rest]
-    if known is None or target is None or any(w is None for w in weights):
+    if known is None or target is None or weights is None:
         for leg in rest:
             values[leg.position] = None
         return
-    shares = _share(target - known, [w for w in weights if w is not None])
-    for leg, share in zip(rest, shares, strict=True):
+    for leg, share in zip(rest, _share(target - known, weights), strict=True):
         values[leg.position] = share
+
+
+def _weights(legs: list[Leg]) -> list[Decimal] | None:
+    """The legs' market values, unrounded; None if any has no market."""
+    if any(leg.market is None for leg in legs):
+        return None
+    return [leg.quantity * (leg.market or _ZERO) for leg in legs]
 
 
 def fee_shares(txn: Txn, values: dict[int, Decimal | None]) -> dict[int, Decimal]:
@@ -431,7 +422,6 @@ def _parts(
     its coins spent on a non-trade fee, and the rest moved in kind (an arrival or departure
     in kind, an opening balance; or a corporate action's legs in a period its other legs
     are not in). A swap's legs match its flows, and a trade fee is charged to its trade."""
-    trade = _is_trade(txn)
     by_period: dict[int, _Part] = defaultdict(_Part)
     for leg in txn.legs:
         period = period_of(leg.day)
@@ -447,7 +437,7 @@ def _parts(
                 part.coin_fees += value
             else:
                 part.moved_in_kind += value
-        elif _is_flow(txn, leg, trade):
+        elif leg.flow:
             part = by_period[period]
             value = _market_value(leg, report_currency_id)  # the flow is its negation
             if value is None or part.moved_in_kind is None:
