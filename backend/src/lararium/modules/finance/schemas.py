@@ -34,6 +34,7 @@ from lararium.modules.finance.identifiers import HeldKind, IdentifierKind
 from lararium.modules.finance.importing.profiles import ProfileConfig, TimeUnit
 from lararium.modules.finance.importing.staging import BatchStatus, RowKind, RowStatus
 from lararium.modules.finance.instruments import IdentifierScheme, InstrumentKind
+from lararium.modules.finance.investments import GroupBy
 from lararium.modules.finance.ledger import TransactionOrigin, TransactionStatus
 from lararium.modules.finance.money import to_plain_str
 from lararium.modules.finance.snapshots import SnapshotKind
@@ -498,6 +499,73 @@ class SpendingOut(_Out):
     categories: list[SpendingCategoryOut]
     entries: list[SpendingEntryOut]
     known_categories: list[str]
+
+
+class InvestmentHoldingOut(_Out):
+    """A holding at the range's end: average cost, value, and the range's gain. Money gives
+    its quantity and fx gain only."""
+
+    account_id: UUID
+    account_name: str
+    instrument_id: UUID
+    symbol: str
+    kind: InstrumentKind
+    quantity: DecimalStr
+    cost: DecimalStr | None  # of the known part; null when wholly unknown, and for money
+    unknown_quantity: DecimalStr  # the part of unknown cost
+    value: DecimalStr | None  # null without a price or rate, and for money
+    gain_since_bought: DecimalStr | None  # the known part's value less its cost
+    gain_since_bought_pct: DecimalStr | None  # of the cost; null when unknown or 0
+    range_gain: DecimalStr | None  # fees taken off; null without a price or rate
+    range_fees: DecimalStr  # the trade fees charged to it, positive
+    category: Category  # investment, or fx for money
+    status: HoldingStatus  # of its value at the end
+
+
+class InvestmentSaleOut(_Out):
+    """A sale booked in the range, at average cost."""
+
+    transaction_id: UUID
+    booking_date: date
+    account_id: UUID
+    account_name: str
+    instrument_id: UUID
+    symbol: str
+    quantity: DecimalStr  # positive
+    proceeds: DecimalStr | None  # null without a price or rate
+    cost: DecimalStr | None  # of the known share; null when wholly unknown
+    realised: DecimalStr | None  # of the known share; null when it cannot be told
+    fees: DecimalStr  # positive
+    unknown_share: DecimalStr  # 0..1, sold from quantity of unknown cost
+
+
+class InvestmentTotalsOut(_Out):
+    """The holdings' figures added up; unknown ones are left out (missing_count)."""
+
+    cost: DecimalStr
+    value: DecimalStr
+    gain_since_bought: DecimalStr
+    range_gain: DecimalStr
+    range_fees: DecimalStr
+
+
+class InvestmentGroupOut(InvestmentTotalsOut):
+    key: str  # the account's id, or the instrument kind: a holding's account_id or kind
+    name: str  # the account's name, or the instrument kind
+
+
+class InvestmentsOut(_Out):
+    """The holdings, the sales and their sums over a range, in the report currency."""
+
+    start: date
+    end: date
+    currency: str  # the report currency's ISO 4217 code
+    group_by: GroupBy
+    holdings: list[InvestmentHoldingOut]  # by group, securities before money
+    sales: list[InvestmentSaleOut]  # newest first
+    groups: list[InvestmentGroupOut]  # by name
+    total: InvestmentTotalsOut
+    missing_count: int  # holdings without a value at the end or a gain in the range
 
 
 # Imports

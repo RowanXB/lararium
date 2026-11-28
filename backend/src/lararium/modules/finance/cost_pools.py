@@ -33,6 +33,9 @@ A value leg_values cannot give (no price or rate) leaves that quantity's cost un
 departure takes the known and unknown quantity in proportion, and a sale's realised figure is
 its known share's. Amounts are rounded once each to the reports' scale (report_scale), half
 away from zero, as gains rounds them.
+
+The replay sees transactions only; snapshot_to then moves a pool to a hybrid account's
+snapshot, as an arrival or a departure in kind.
 """
 
 from collections import defaultdict
@@ -155,6 +158,26 @@ def replay(
         return pools, replayer.sales
 
 
+def snapshot_to(pool: Pool, quantity: Decimal) -> Pool:
+    """The pool once a snapshot puts the holding's quantity at `quantity` (a hybrid
+    account's drift, §4.5): what it adds is of unknown cost, as an arrival in kind (into a
+    short, it first takes the short back towards zero); what it removes takes average cost
+    from the known and unknown parts in proportion, as a departure in kind, with no sale."""
+    change = quantity - pool.quantity
+    if not change:
+        return pool
+    with localcontext(prec=_PRECISION):
+        replayer = _Replay(_NOTHING)  # no leg is valued
+        replayer.pools[_ONE] = _Pool(pool.quantity, pool.unknown_quantity, pool.cost)
+        replayer.in_kind(_ONE, change)
+        after = replayer.pools[_ONE]
+        return Pool(after.quantity, after.unknown, after.cost)
+
+
+_NOTHING = UUID(int=0)
+_ONE = HoldingKey(_NOTHING, _NOTHING)  # the one pool snapshot_to works on
+
+
 class _Replay:
     def __init__(self, report_currency_id: UUID) -> None:
         self.report = report_currency_id
@@ -171,7 +194,7 @@ class _Replay:
                 self._action(txn, swap, values)
             for leg in txn.legs:  # a coin spent on a fee in the event
                 if _pooled(leg) and leg.is_fee:
-                    self._in_kind(leg)
+                    self.in_kind(_key(leg), leg.quantity)
             return
 
         fees = trade_fees(txn)
@@ -205,7 +228,7 @@ class _Replay:
                     else _Piece(leg.quantity, leg.quantity, _ZERO),
                 )
             else:
-                self._in_kind(leg)
+                self.in_kind(_key(leg), leg.quantity)
 
     # The pool operations.
 
@@ -253,12 +276,12 @@ class _Replay:
             piece = _Piece(quantity, piece.unknown + rest, piece.cost)
         return piece
 
-    def _in_kind(self, leg: Leg) -> None:
+    def in_kind(self, key: HoldingKey, quantity: Decimal) -> None:
         """An arrival in kind of unknown cost, or a departure in kind at average cost."""
-        if leg.quantity > 0:
-            self._arrive(_key(leg), _Piece(leg.quantity, leg.quantity, _ZERO))
-        elif leg.quantity < 0:
-            self._depart(_key(leg), -leg.quantity)
+        if quantity > 0:
+            self._arrive(key, _Piece(quantity, quantity, _ZERO))
+        elif quantity < 0:
+            self._depart(key, -quantity)
 
     # The events.
 

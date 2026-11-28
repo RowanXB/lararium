@@ -2154,6 +2154,234 @@ export type InstrumentUpdate = {
     hidden: boolean;
 };
 
+/**
+ * InvestmentGroupOut
+ */
+export type InvestmentGroupOut = {
+    /**
+     * Cost
+     */
+    cost: string;
+    /**
+     * Gain Since Bought
+     */
+    gain_since_bought: string;
+    /**
+     * Key
+     */
+    key: string;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Range Fees
+     */
+    range_fees: string;
+    /**
+     * Range Gain
+     */
+    range_gain: string;
+    /**
+     * Value
+     */
+    value: string;
+};
+
+/**
+ * InvestmentHoldingOut
+ *
+ * A holding at the range's end: average cost, value, and the range's gain. Money gives
+ * its quantity and fx gain only.
+ */
+export type InvestmentHoldingOut = {
+    /**
+     * Account Id
+     */
+    account_id: string;
+    /**
+     * Account Name
+     */
+    account_name: string;
+    /**
+     * Category
+     */
+    category: 'investment' | 'fx';
+    /**
+     * Cost
+     */
+    cost: string | null;
+    /**
+     * Gain Since Bought
+     */
+    gain_since_bought: string | null;
+    /**
+     * Gain Since Bought Pct
+     */
+    gain_since_bought_pct: string | null;
+    /**
+     * Instrument Id
+     */
+    instrument_id: string;
+    /**
+     * Kind
+     */
+    kind: 'fiat' | 'equity' | 'etf' | 'fund' | 'bond' | 'crypto' | 'option' | 'cfd' | 'other';
+    /**
+     * Quantity
+     */
+    quantity: string;
+    /**
+     * Range Fees
+     */
+    range_fees: string;
+    /**
+     * Range Gain
+     */
+    range_gain: string | null;
+    /**
+     * Status
+     */
+    status: 'ok' | 'missing_price' | 'missing_fx';
+    /**
+     * Symbol
+     */
+    symbol: string;
+    /**
+     * Unknown Quantity
+     */
+    unknown_quantity: string;
+    /**
+     * Value
+     */
+    value: string | null;
+};
+
+/**
+ * InvestmentSaleOut
+ *
+ * A sale booked in the range, at average cost.
+ */
+export type InvestmentSaleOut = {
+    /**
+     * Account Id
+     */
+    account_id: string;
+    /**
+     * Account Name
+     */
+    account_name: string;
+    /**
+     * Booking Date
+     */
+    booking_date: string;
+    /**
+     * Cost
+     */
+    cost: string | null;
+    /**
+     * Fees
+     */
+    fees: string;
+    /**
+     * Instrument Id
+     */
+    instrument_id: string;
+    /**
+     * Proceeds
+     */
+    proceeds: string | null;
+    /**
+     * Quantity
+     */
+    quantity: string;
+    /**
+     * Realised
+     */
+    realised: string | null;
+    /**
+     * Symbol
+     */
+    symbol: string;
+    /**
+     * Transaction Id
+     */
+    transaction_id: string;
+    /**
+     * Unknown Share
+     */
+    unknown_share: string;
+};
+
+/**
+ * InvestmentTotalsOut
+ *
+ * The holdings' figures added up; unknown ones are left out (missing_count).
+ */
+export type InvestmentTotalsOut = {
+    /**
+     * Cost
+     */
+    cost: string;
+    /**
+     * Gain Since Bought
+     */
+    gain_since_bought: string;
+    /**
+     * Range Fees
+     */
+    range_fees: string;
+    /**
+     * Range Gain
+     */
+    range_gain: string;
+    /**
+     * Value
+     */
+    value: string;
+};
+
+/**
+ * InvestmentsOut
+ *
+ * The holdings, the sales and their sums over a range, in the report currency.
+ */
+export type InvestmentsOut = {
+    /**
+     * Currency
+     */
+    currency: string;
+    /**
+     * End
+     */
+    end: string;
+    /**
+     * Group By
+     */
+    group_by: 'account' | 'kind';
+    /**
+     * Groups
+     */
+    groups: Array<InvestmentGroupOut>;
+    /**
+     * Holdings
+     */
+    holdings: Array<InvestmentHoldingOut>;
+    /**
+     * Missing Count
+     */
+    missing_count: number;
+    /**
+     * Sales
+     */
+    sales: Array<InvestmentSaleOut>;
+    /**
+     * Start
+     */
+    start: string;
+    total: InvestmentTotalsOut;
+};
+
 export type JsonValue = boolean | number | string | Array<JsonValue> | {
     [key: string]: JsonValue;
 } | null;
@@ -4765,6 +4993,48 @@ export type UpdateInstrumentResponses = {
 };
 
 export type UpdateInstrumentResponse = UpdateInstrumentResponses[keyof UpdateInstrumentResponses];
+
+export type GetInvestmentsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Start
+         */
+        start?: string | null;
+        /**
+         * End
+         */
+        end?: string | null;
+        /**
+         * Currency
+         */
+        currency?: string | null;
+        /**
+         * Group By
+         */
+        group_by?: 'account' | 'kind';
+    };
+    url: '/api/v1/finance/investments';
+};
+
+export type GetInvestmentsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetInvestmentsError = GetInvestmentsErrors[keyof GetInvestmentsErrors];
+
+export type GetInvestmentsResponses = {
+    /**
+     * Successful Response
+     */
+    200: InvestmentsOut;
+};
+
+export type GetInvestmentsResponse = GetInvestmentsResponses[keyof GetInvestmentsResponses];
 
 export type GetNetWorthData = {
     body?: never;

@@ -34,6 +34,7 @@ from lararium.modules.finance import (
     errors,
     income,
     instruments,
+    investments,
     ledger,
     owner_categories,
     pricing,
@@ -69,6 +70,7 @@ from lararium.modules.finance.schemas import (
     InstrumentCreate,
     InstrumentOut,
     InstrumentUpdate,
+    InvestmentsOut,
     NetWorthPointOut,
     PriceCreate,
     SnapshotCreate,
@@ -626,6 +628,29 @@ async def get_spending(
     return SpendingOut.model_validate(
         await spending.spending_report(
             session, start, end, bucket, excluded, account_id, category, currency=report
+        )
+    )
+
+
+@router.get("/investments", name="get_investments")
+async def get_investments(
+    session: SessionDep,
+    start: date | None = None,
+    end: date | None = None,
+    currency: str | None = None,
+    group_by: investments.GroupBy = "account",
+) -> InvestmentsOut:
+    """Each holding's quantity, average cost, value, gain since bought and the range's gain
+    and fees, grouped by account or instrument kind, and every sale in the range, in the
+    currency (an ISO 4217 code; the reporting currency by default), without the accounts
+    left out of reports; defaults to the 365 days up to and including today. Accounts in
+    snapshots mode are not listed."""
+    report = await report_currency(session, currency)
+    start, end = await _year_to(session, start, end)
+    excluded = await accounts.excluded_account_ids(session)
+    return InvestmentsOut.model_validate(
+        await investments.investments_report(
+            session, start, end, excluded, currency=report, group_by=group_by
         )
     )
 

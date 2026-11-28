@@ -4518,6 +4518,410 @@
         "title": "InstrumentUpdate",
         "type": "object"
       },
+      "InvestmentGroupOut": {
+        "properties": {
+          "cost": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Cost",
+            "type": "string"
+          },
+          "gain_since_bought": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Gain Since Bought",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "range_fees": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Range Fees",
+            "type": "string"
+          },
+          "range_gain": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Range Gain",
+            "type": "string"
+          },
+          "value": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cost",
+          "value",
+          "gain_since_bought",
+          "range_gain",
+          "range_fees",
+          "key",
+          "name"
+        ],
+        "title": "InvestmentGroupOut",
+        "type": "object"
+      },
+      "InvestmentHoldingOut": {
+        "description": "A holding at the range's end: average cost, value, and the range's gain. Money gives\nits quantity and fx gain only.",
+        "properties": {
+          "account_id": {
+            "format": "uuid",
+            "title": "Account Id",
+            "type": "string"
+          },
+          "account_name": {
+            "title": "Account Name",
+            "type": "string"
+          },
+          "category": {
+            "enum": [
+              "investment",
+              "fx"
+            ],
+            "title": "Category",
+            "type": "string"
+          },
+          "cost": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost"
+          },
+          "gain_since_bought": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gain Since Bought"
+          },
+          "gain_since_bought_pct": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gain Since Bought Pct"
+          },
+          "instrument_id": {
+            "format": "uuid",
+            "title": "Instrument Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "fiat",
+              "equity",
+              "etf",
+              "fund",
+              "bond",
+              "crypto",
+              "option",
+              "cfd",
+              "other"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "quantity": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Quantity",
+            "type": "string"
+          },
+          "range_fees": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Range Fees",
+            "type": "string"
+          },
+          "range_gain": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Range Gain"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "missing_price",
+              "missing_fx"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          },
+          "unknown_quantity": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Unknown Quantity",
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "account_id",
+          "account_name",
+          "instrument_id",
+          "symbol",
+          "kind",
+          "quantity",
+          "cost",
+          "unknown_quantity",
+          "value",
+          "gain_since_bought",
+          "gain_since_bought_pct",
+          "range_gain",
+          "range_fees",
+          "category",
+          "status"
+        ],
+        "title": "InvestmentHoldingOut",
+        "type": "object"
+      },
+      "InvestmentSaleOut": {
+        "description": "A sale booked in the range, at average cost.",
+        "properties": {
+          "account_id": {
+            "format": "uuid",
+            "title": "Account Id",
+            "type": "string"
+          },
+          "account_name": {
+            "title": "Account Name",
+            "type": "string"
+          },
+          "booking_date": {
+            "format": "date",
+            "title": "Booking Date",
+            "type": "string"
+          },
+          "cost": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost"
+          },
+          "fees": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Fees",
+            "type": "string"
+          },
+          "instrument_id": {
+            "format": "uuid",
+            "title": "Instrument Id",
+            "type": "string"
+          },
+          "proceeds": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proceeds"
+          },
+          "quantity": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Quantity",
+            "type": "string"
+          },
+          "realised": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Realised"
+          },
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          },
+          "transaction_id": {
+            "format": "uuid",
+            "title": "Transaction Id",
+            "type": "string"
+          },
+          "unknown_share": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Unknown Share",
+            "type": "string"
+          }
+        },
+        "required": [
+          "transaction_id",
+          "booking_date",
+          "account_id",
+          "account_name",
+          "instrument_id",
+          "symbol",
+          "quantity",
+          "proceeds",
+          "cost",
+          "realised",
+          "fees",
+          "unknown_share"
+        ],
+        "title": "InvestmentSaleOut",
+        "type": "object"
+      },
+      "InvestmentTotalsOut": {
+        "description": "The holdings' figures added up; unknown ones are left out (missing_count).",
+        "properties": {
+          "cost": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Cost",
+            "type": "string"
+          },
+          "gain_since_bought": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Gain Since Bought",
+            "type": "string"
+          },
+          "range_fees": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Range Fees",
+            "type": "string"
+          },
+          "range_gain": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Range Gain",
+            "type": "string"
+          },
+          "value": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cost",
+          "value",
+          "gain_since_bought",
+          "range_gain",
+          "range_fees"
+        ],
+        "title": "InvestmentTotalsOut",
+        "type": "object"
+      },
+      "InvestmentsOut": {
+        "description": "The holdings, the sales and their sums over a range, in the report currency.",
+        "properties": {
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "end": {
+            "format": "date",
+            "title": "End",
+            "type": "string"
+          },
+          "group_by": {
+            "enum": [
+              "account",
+              "kind"
+            ],
+            "title": "Group By",
+            "type": "string"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/InvestmentGroupOut"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
+          "holdings": {
+            "items": {
+              "$ref": "#/components/schemas/InvestmentHoldingOut"
+            },
+            "title": "Holdings",
+            "type": "array"
+          },
+          "missing_count": {
+            "title": "Missing Count",
+            "type": "integer"
+          },
+          "sales": {
+            "items": {
+              "$ref": "#/components/schemas/InvestmentSaleOut"
+            },
+            "title": "Sales",
+            "type": "array"
+          },
+          "start": {
+            "format": "date",
+            "title": "Start",
+            "type": "string"
+          },
+          "total": {
+            "$ref": "#/components/schemas/InvestmentTotalsOut"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "currency",
+          "group_by",
+          "holdings",
+          "sales",
+          "groups",
+          "total",
+          "missing_count"
+        ],
+        "title": "InvestmentsOut",
+        "type": "object"
+      },
       "JSONValue": {
         "anyOf": [
           {
@@ -8731,6 +9135,104 @@
           }
         },
         "summary": "Update Instrument",
+        "tags": [
+          "finance"
+        ]
+      }
+    },
+    "/api/v1/finance/investments": {
+      "get": {
+        "description": "Each holding's quantity, average cost, value, gain since bought and the range's gain\nand fees, grouped by account or instrument kind, and every sale in the range, in the\ncurrency (an ISO 4217 code; the reporting currency by default), without the accounts\nleft out of reports; defaults to the 365 days up to and including today. Accounts in\nsnapshots mode are not listed.",
+        "operationId": "get_investments",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Start"
+            }
+          },
+          {
+            "in": "query",
+            "name": "end",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "End"
+            }
+          },
+          {
+            "in": "query",
+            "name": "currency",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Currency"
+            }
+          },
+          {
+            "in": "query",
+            "name": "group_by",
+            "required": false,
+            "schema": {
+              "default": "account",
+              "enum": [
+                "account",
+                "kind"
+              ],
+              "title": "Group By",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvestmentsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Investments",
         "tags": [
           "finance"
         ]
