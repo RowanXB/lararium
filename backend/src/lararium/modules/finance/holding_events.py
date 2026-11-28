@@ -22,7 +22,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from lararium.modules.finance.flow_postings import CORPORATE_ACTION_SQL
 from lararium.modules.finance.system_accounts import system_account_ids
-from lararium.modules.finance.valuation import UNIT_VALUE_LATERAL, holdings_on_days
+from lararium.modules.finance.valuation import (
+    HIDDEN_TRANSFER_SQL,
+    UNIT_VALUE_LATERAL,
+    holdings_on_days,
+)
 
 Side = Literal["holding", "snapshots", "outside", "opening", "hidden"]
 # holding: a shown asset/liability account not in snapshots mode, or In transit;
@@ -44,6 +48,11 @@ class Leg:
     is_fee: bool
     market: Decimal | None  # one unit of instrument_id in the report currency, on the day
     unit_market: Decimal | None  # one unit of unit_instrument_id, on the day
+    # The booking day of the transaction the leg is posted in: the Txn's day, but in a
+    # corporate action whose rows are booked on several days, its own row's. The event's
+    # legs are valued together, and each leg counts in the period holding its day (none, if
+    # no period does).
+    day: date
 
 
 @dataclass(frozen=True)
@@ -53,7 +62,9 @@ class Txn:
     occurred_at: datetime
     income_kind: str | None
     include_in_spending: bool | None
-    corporate_action: str | None  # IBKR actionID; rows of one action are merged into one Txn
+    # The corporate action, one per event: "ibkr:<account id>:<actionID>", whose rows are
+    # merged into one Txn, or "trading212:<transaction id>" (one fill, never merged).
+    corporate_action: str | None
     legs: tuple[Leg, ...]
 
 
@@ -88,24 +99,25 @@ class Events:
 
 
 # Where the posting `p` (on account `a`, of transaction `t`) stands. In transit is hidden on
-# a transaction valuation leaves out of its balance (_SHOWN_HOLDINGS).
-_SIDE_SQL = """(case
+# a transaction valuation leaves out of its balance (the same HIDDEN_TRANSFER_SQL).
+_SIDE_SQL = (
+    """(case
     when a.id = any(:excluded) then 'hidden'
     when a.id is not distinct from :in_transit then
-      case when exists (
-        select 1 from finance.transfers tr
-        where t.id in (tr.out_transaction_id, tr.in_transaction_id,
-                       tr.placeholder_transaction_id, tr.settlement_transaction_id)
-          and (tr.from_account_id = any(:excluded) or tr.to_account_id = any(:excluded))
-      ) then 'hidden' else 'holding' end
+        case when """
+    + HIDDEN_TRANSFER_SQL
+    + """ then 'hidden' else 'holding' end
     when a.ledger_type in ('asset', 'liability') then
       case when a.balance_mode = 'snapshots' then 'snapshots' else 'holding' end
     when a.id is not distinct from :opening then 'opening'
     else 'outside'
   end)"""
+)
 
 # Every posting, but a hidden instrument's, of the transactions booked first..last that move
 # a holding, in booking order, each with its instrument's and its unit's value on the day.
+# An IBKR corporate action is read whole: every row of an action (in its IBKR account) with
+# a row booked first..last, those booked outside the range too, so its legs still cancel.
 _LEGS = (
     """
     select * from (
@@ -139,8 +151,16 @@ _LEGS = (
         left join lateral """
     + UNIT_VALUE_LATERAL.format(instrument="ui", day="t.booking_date")
     + """ umv on true
-        where t.status <> 'void' and t.booking_date between :first and :last
-          and not i.hidden
+        where t.status <> 'void' and not i.hidden
+          and (
+            t.booking_date between :first and :last
+            or (ca.action_id is not null and exists (
+              select 1 from finance.ibkr_corporate_actions sca
+              join finance.transactions st on st.id = sca.transaction_id
+              where sca.account_id = ca.account_id and sca.action_id = ca.action_id
+                and st.status <> 'void' and st.booking_date between :first and :last
+            ))
+          )
       ) l
     ) m
     where m.moves_holding
@@ -163,19 +183,20 @@ def _leg(row: Row[Any], position: int) -> Leg:
         is_fee=row.is_fee,
         market=row.market,
         unit_market=row.unit_market,
+        day=row.booking_date,
     )
 
 
-def _action(row: Row[Any]) -> tuple[str | None, object]:
-    """The transaction's corporate action and what its Txn is merged on: IBKR's actionID,
-    within the IBKR account, or the transaction itself (a Trading 212 fill, or an IBKR row
+def _corporate_action(row: Row[Any]) -> str | None:
+    """The corporate action the transaction is a row of, one key per event: IBKR's actionID
+    within the IBKR account, else the transaction itself (a Trading 212 fill, or an IBKR row
     without an actionID)."""
     if not row.corporate_action:
-        return None, row.transaction_id
+        return None
     if row.ibkr_action and row.action_id:
-        return row.action_id, (row.action_account_id, row.action_id)
+        return f"ibkr:{row.action_account_id}:{row.action_id}"
     source = "ibkr" if row.ibkr_action else "trading212"
-    return f"{source}:{row.transaction_id}", row.transaction_id
+    return f"{source}:{row.transaction_id}"
 
 
 async def load_events(
@@ -187,8 +208,9 @@ async def load_events(
     *,
     currency_id: UUID,
 ) -> Events:
-    """The transactions booked first..last that move a holding, valued in the currency, and
-    the holdings' values at the end of each of the boundary days."""
+    """The transactions booked first..last that move a holding (with the rest of each IBKR
+    corporate action they are rows of), valued in the currency, and the holdings' values at
+    the end of each of the boundary days."""
     system = await system_account_ids(session)
     rows = await session.execute(
         text(_LEGS).bindparams(
@@ -211,13 +233,13 @@ async def load_events(
 
     holdings: dict[HoldingKey, HoldingInfo] = {}
     # Each Txn's head (the earliest row of its action) and legs, by what it is merged on.
-    heads: dict[object, Row[Any]] = {}
-    legs: dict[object, list[Leg]] = {}
+    heads: dict[str | UUID, Row[Any]] = {}
+    legs: dict[str | UUID, list[Leg]] = {}
     # The positions of the transaction a merged Txn's legs come from start after the legs
     # it has so far, so they stay unique: offset by the largest position yet, plus one.
     offsets: dict[UUID, int] = {}
     for row in rows:
-        merge_key = _action(row)[1]
+        merge_key = _corporate_action(row) or row.transaction_id
         heads.setdefault(merge_key, row)
         txn_legs = legs.setdefault(merge_key, [])
         if row.transaction_id not in offsets:
@@ -235,7 +257,7 @@ async def load_events(
             occurred_at=head.occurred_at,
             income_kind=head.income_kind,
             include_in_spending=head.include_in_spending,
-            corporate_action=_action(head)[0],
+            corporate_action=_corporate_action(head),
             legs=tuple(legs[key]),
         )
         for key, head in heads.items()

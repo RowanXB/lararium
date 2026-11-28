@@ -94,13 +94,25 @@ UNIT_VALUE_LATERAL = """(
     )"""
 
 
+# The transaction `t` is a side of a transfer to or from an excluded account (bound as
+# `:excluded`): its out, in, placeholder or settlement transaction. What it posts on In
+# transit is left out of In transit's balance; holding_events puts it on the hidden side.
+HIDDEN_TRANSFER_SQL = """exists (
+          select 1 from finance.transfers tr
+          where t.id in (tr.out_transaction_id, tr.in_transaction_id,
+                         tr.placeholder_transaction_id, tr.settlement_transaction_id)
+            and (tr.from_account_id = any(:excluded) or tr.to_account_id = any(:excluded))
+        )"""
+
+
 # v2_valuation_asof without the excluded accounts' holdings, and without what In transit
 # holds for a transfer to or from one of them: In transit is shared by every transfer, so
 # leaving out the account alone would keep the money on its way to or from it. In transit
 # is a transactions-mode asset, so its balance is its postings to the day, valued as
 # v2_valuation_asof values a holding. `{day}` is the day's expression; `:currency` the
 # currency to value in. With nothing excluded it is v2_valuation_asof.
-_SHOWN_HOLDINGS = """
+_SHOWN_HOLDINGS = (
+    """
     select v.account_id, v.account_name, v.instrument_id, v.symbol, v.quantity, v.unit_price,
       v.price_currency_id, v.fx_rate, v.value, v.status, v.balance_mode, v.snapshot_date
     from finance.v2_valuation_asof({day}, :currency) v
@@ -121,12 +133,9 @@ _SHOWN_HOLDINGS = """
       from finance.postings p
       join finance.transactions t on t.id = p.transaction_id
       where p.account_id = :in_transit and t.status <> 'void' and t.booking_date <= {day}
-        and not exists (
-          select 1 from finance.transfers tr
-          where t.id in (tr.out_transaction_id, tr.in_transaction_id,
-                         tr.placeholder_transaction_id, tr.settlement_transaction_id)
-            and (tr.from_account_id = any(:excluded) or tr.to_account_id = any(:excluded))
-        )
+        and not """
+    + HIDDEN_TRANSFER_SQL
+    + """
       group by p.instrument_id
     ) b
     join finance.accounts a on a.id = :in_transit
@@ -146,6 +155,7 @@ _SHOWN_HOLDINGS = """
     ) fx
     where not i.hidden and b.quantity <> 0
 """
+)
 
 _HOLDING_ORDER = "account_name, symbol, account_id, instrument_id"
 

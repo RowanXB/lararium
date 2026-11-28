@@ -124,13 +124,13 @@ async def test_trade_legs_and_market(session, run, broker, unassigned, stock, us
     rate = Decimal("0.8")
     assert txn.legs == (
         Leg(0, broker.id, "holding", stock.id, False, Decimal("10"), Decimal("100"), usd.id,
-            True, False, Decimal("110") * rate, rate),
+            True, False, Decimal("110") * rate, rate, day),
         Leg(1, broker.id, "holding", usd.id, True, Decimal("-1000"), None, None, False, False,
-            rate, None),
+            rate, None, day),
         Leg(2, broker.id, "holding", usd.id, True, Decimal("-1"), None, None, False, True,
-            rate, None),
+            rate, None, day),
         Leg(3, unassigned, "outside", usd.id, True, Decimal("1"), None, None, False, False,
-            rate, None),
+            rate, None, day),
     )  # fmt: skip
     assert events.holdings == {
         HoldingKey(broker.id, stock.id): HoldingInfo("Broker", "ACME", "equity", "transactions"),
@@ -390,17 +390,63 @@ async def test_corporate_action_rows_merge(
 
     assert [(t.id, t.day, t.corporate_action) for t in txns] == [
         (before.id, day, None),
-        (first.id, day, "900001"),
+        (first.id, day, f"ibkr:{broker.id}:900001"),
         (between.id, day, None),
-        (other.id, day + timedelta(days=1), "900002"),
+        (other.id, day + timedelta(days=1), f"ibkr:{broker.id}:900002"),
     ]
     merged = txns[1]
     assert merged.occurred_at == at(day, 10)
-    assert [(leg.position, leg.instrument_id, leg.quantity) for leg in merged.legs] == [
-        (0, stock.id, Decimal("-5")),
-        (1, stock.id, Decimal("5")),
-        (2, new.id, Decimal("10")),
-        (3, new.id, Decimal("-10")),
+    # Each leg keeps the day of the row it was booked in.
+    assert [(leg.position, leg.instrument_id, leg.quantity, leg.day) for leg in merged.legs] == [
+        (0, stock.id, Decimal("-5"), day),
+        (1, stock.id, Decimal("5"), day),
+        (2, new.id, Decimal("10"), day + timedelta(days=1)),
+        (3, new.id, Decimal("-10"), day + timedelta(days=1)),
+    ]
+
+
+async def test_corporate_action_loaded_whole(
+    session, run, make_account, broker, unassigned, stock, gbp
+) -> None:
+    """Every row of an action with a row in the range is loaded, those booked outside it
+    too, so the event's legs still cancel; an action wholly outside the range is not."""
+    other_broker = await make_account(name="Other", subtype="broker", balance_mode="transactions")
+
+    def legs(account, quantity: str) -> list[PostingInput]:
+        return [
+            PostingInput(account.id, stock.id, Decimal(quantity)),
+            PostingInput(unassigned, stock.id, -Decimal(quantity)),
+        ]
+
+    before, inside, after = date(2026, 10, 31), FIRST, date(2026, 12, 1)
+    head = await _corporate_action(
+        session, run, before, 10, broker, legs(broker, "-5"), "7000001", "900001"
+    )
+    await _corporate_action(
+        session, run, inside, 10, broker, legs(broker, "10"), "7000002", "900001"
+    )
+    await _corporate_action(session, run, after, 10, broker, legs(broker, "1"), "7000003", "900001")
+    # The same actionID in another IBKR account, wholly outside the range, is another event.
+    await _corporate_action(
+        session, run, before, 11, other_broker, legs(other_broker, "3"), "7000004", "900001"
+    )
+    await _corporate_action(session, run, after, 11, broker, legs(broker, "2"), "7000005", "900002")
+    voided = await _corporate_action(
+        session, run, inside, 12, broker, legs(broker, "4"), "7000006", "900003"
+    )
+    await _corporate_action(
+        session, run, before, 12, broker, legs(broker, "6"), "7000007", "900003"
+    )
+    await run(void_transaction, voided.id)
+
+    txns = (await load_events(session, FIRST, LAST, [], (), currency_id=gbp.id)).txns
+
+    [txn] = txns
+    assert (txn.id, txn.day, txn.corporate_action) == (head.id, before, f"ibkr:{broker.id}:900001")
+    assert [(leg.quantity, leg.day) for leg in txn.legs if leg.account_id == broker.id] == [
+        (Decimal("-5"), before),
+        (Decimal("10"), inside),
+        (Decimal("1"), after),
     ]
 
 
