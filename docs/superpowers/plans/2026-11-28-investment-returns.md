@@ -517,4 +517,4 @@ def replay(txns: Iterable[Txn], report_currency_id: UUID) -> tuple[dict[HoldingK
 - [ ] **Step 1: Run the full backend suite once** on the remote host: `DOCKER_HOST=ssh://docker-test make check`. Expected: green, apart from the known order-dependent core failures if `tests/finance/monzo` runs first.
 - [ ] **Step 2: Run the web suite**: `cd web && pnpm test --run && pnpm typecheck`.
 - [ ] **Step 3: Commit** `docs: mark the investment-returns design built`.
-- [ ] **Step 4: Post-deploy checks for the owner** (written in the PR body, not run here): the Overview's reconciliation line on real data; IBKR and Binance trades show their fees under "of which fees", not as spending; switching to USD changes every figure; MoneyFarm (empty) shows nothing.
+- [ ] **Step 4: Post-deploy checks for the owner** (written in the PR body, not run here): the Overview's reconciliation line on real data; IBKR and Binance trades show their fees under "of which fees", not as spending; switching to USD changes every figure; an account in snapshots mode is not listed on the Investments page.

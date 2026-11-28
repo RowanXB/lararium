@@ -480,7 +480,9 @@ moved in from outside your accounts, quantity a hybrid account's snapshot adds, 
 shares of a Trading 212 acquisition (Trading 212 books each fill as its own transaction, so
 nothing carries the old shares' cost to the new ones). That part is of unknown cost. The page
 gives the figures of the rest with a mark (*) and says how much is unknown, or shows "unknown"
-when all of it is; a sale from such quantity shows its cost and realised gain the same way.
+when all of it is; a sale from such quantity shows its cost and realised gain the same way. The
+totals do the same: their value is every holding's, while their cost and gain since bought are
+the known part's, marked, and the page says what that part is worth.
 
 **The reconciliation line.** Net worth's change over the range is income less spending, plus the
 parts that are neither. The Overview shows them, when not zero, in one line under income and
@@ -511,6 +513,9 @@ without a rate for a currency leaves its amounts out, as a missing price does.
   366 days. The pages break down by day only up to about six weeks.
 - Average cost is the only method: no FIFO, and no tax figures (no same-day or 30-day matching,
   no capital-gains summary).
+- An IBKR corporate action whose rows are booked on different days, with the range ending between
+  them, shows a loss in that range that the next range gives back: a range counts only the rows
+  booked by its end.
 
 ## Connecting Interactive Brokers
 

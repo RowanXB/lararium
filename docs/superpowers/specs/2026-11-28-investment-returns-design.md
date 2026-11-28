@@ -129,7 +129,7 @@ The eToro connector instead posts that other side on the MoneyFarm ISA account (
 
 Money reaching a `snapshots` account any other way (a bank transfer straight to MoneyFarm) is not handled: a `snapshots` account carries no identifier to recognise one. Such a transfer would show as spending and as MoneyFarm's unexplained change.
 
-The owner's MoneyFarm ISA is empty today (read-only check of production, 2026-11-28: every stored balance is zero, eToro fills none of its equity details, and no eToro Money transaction names MoneyFarm). Nothing in this section can be checked on real data until it is funded; the tests use synthetic records. Whether eToro's API would give a funded MoneyFarm's positions is not known: eToro's API reference lists no MoneyFarm or ISA endpoint (checked 2026-11-22 and 2026-11-28), only its entry in the balances list.
+No real MoneyFarm data was available to check this; the tests use synthetic records. Whether eToro's API would give a funded MoneyFarm's positions is not known: eToro's API reference lists no MoneyFarm or ISA endpoint (checked 2026-11-22 and 2026-11-28), only its entry in the balances list.
 
 ### 4.3 Trade fees
 
@@ -155,10 +155,10 @@ The Overview's income figure, its "Where it came from" card and the income-less-
 
 ### 4.5 The investment view
 
-A page at `/investments`, a third tab beside Overview and Income, using the same range picker and currency picker.
+A page at `/investments`, a fourth tab after Spending, using the same range picker and currency picker.
 
 ```
-Overview | Income | Investments
+Overview | Income | Spending | Investments
 
 [30d] [90d] [1y] [Custom]     Currency: [GBP v]     Group by: [Account v]
 
@@ -192,7 +192,7 @@ Sold in this range
 | opening balance, arrival in kind not from an own account, quantity a snapshot adds | quantity + q of **unknown cost** |
 | departure in kind not to an own account, coin spent on a non-trade fee, quantity a snapshot removes | quantity − q, cost − q × average cost; no realised figure |
 
-A pool keeps its known and unknown quantities apart; a departure takes from both in proportion. A holding with unknown quantity shows its cost and gain since bought as "unknown" for that part: known figures for the known part, and a mark that some is unknown. A sale taking from unknown quantity shows its realised figure as unknown for that share.
+A pool keeps its known and unknown quantities apart; a departure takes from both in proportion. A holding with unknown quantity shows its cost and gain since bought as "unknown" for that part: known figures for the known part, and a mark that some is unknown. A sale taking from unknown quantity shows its realised figure as unknown for that share. The totals (per group and overall) add every holding's value, and the cost, value and gain since bought of the known part only, so the known part's value less its cost is its gain since bought; they say how many holdings hold some quantity of unknown cost, and are marked when any do.
 
 The view's **since bought** is value − cost; **this range** is §4.2's gain, the same number the Income page counts; **realised** is per sale. A pool's cost is in the report currency at each event's day, so switching currency recomputes it.
 
@@ -233,7 +233,7 @@ FX data: ECB rates are stored from EUR to every fiat in the ledger and `v1_fx_ra
 - `start`, `end`, `currency`;
 - `holdings`: per holding `account_id`, `account_name`, `instrument_id`, `symbol`, `kind`, `quantity`, `cost` (null when wholly unknown), `unknown_quantity`, `value` (null without a price or rate), `gain_since_bought`, `gain_since_bought_pct`, `range_gain`, `range_fees`, `category` (`investment` or `fx`), `status` (`ok`, `missing_price`, `missing_fx`);
 - `sales`: per sale in the range `transaction_id`, `booking_date`, `account_id`, `symbol`, `quantity`, `proceeds`, `cost`, `realised`, `fees`, `unknown_share`;
-- totals per group and overall, and `missing_count`.
+- totals per group and overall: `value` (all of it), `cost`, `known_value` and `gain_since_bought` (of the known part), `unknown_cost_count` (holdings with some quantity of unknown cost), `range_gain`, `range_fees`; and `missing_count`.
 
 `/finance/cash-flow` and `/finance/income` gain the categories, the period amounts and the reconciliation figures of §4.4 and §4.6; their existing fields keep their meaning except that totals now include gains and trade fees leave spending.
 
@@ -251,7 +251,7 @@ FX data: ECB rates are stored from EUR to every fiat in the ledger and `v1_fx_ra
 - Names of functions, SQL functions, schema classes and components; the exact shape of the v2 SQL and the shared queries.
 - How the corporate-action fact reaches the report (§4.2).
 - Paging the investment view's sales list (return all unless a year proves too many).
-- Calls made here without the owner's word, open to correction: holdings per (account, instrument) rather than per instrument across accounts; snapshot drift in a `hybrid` account valued at market and reported as unexplained; eToro Money's transfers naming MoneyFarm posted on the MoneyFarm account instead of Unassigned; trade fee defined as an `is_fee` posting in a trade's transaction, shared by leg value when several; FX conversion fees not trade fees; negative categories shown in the spending colour; the investment view as a third tab; the currency pick in local storage and search params; unknown cost for opening balances and arrivals in kind, taken in proportion on departure; a departure in kind or non-trade coin fee taking average cost with no realised figure; reserved category keys `investment` and `fx`; a swap's legs valued so they cancel, in the order of §4.2 (so a conversion's spread is `fx` on the other currency); IBKR corporate-action rows of one `actionID` read as one event, their cash no flow; a coin given up in a trade without its own unit realised as a sale; short positions as a negative pool; outflows marked not spending as their own reconciliation part.
+- Calls made here without the owner's word, open to correction: holdings per (account, instrument) rather than per instrument across accounts; snapshot drift in a `hybrid` account valued at market and reported as unexplained; eToro Money's transfers naming MoneyFarm posted on the MoneyFarm account instead of Unassigned; trade fee defined as an `is_fee` posting in a trade's transaction, shared by leg value when several; FX conversion fees not trade fees; negative categories shown in the spending colour; the investment view as a fourth tab, after Spending; the currency pick in local storage and search params; unknown cost for opening balances and arrivals in kind, taken in proportion on departure; a departure in kind or non-trade coin fee taking average cost with no realised figure; reserved category keys `investment` and `fx`; a swap's legs valued so they cancel, in the order of §4.2 (so a conversion's spread is `fx` on the other currency); IBKR corporate-action rows of one `actionID` read as one event, their cash no flow; a coin given up in a trade without its own unit realised as a sale; short positions as a negative pool; outflows marked not spending as their own reconciliation part.
   Calls the build made:
   - Income page: gains are a separate "Gains" list beside the entries, not entry rows, since entries carry transaction ids for the category picker and a gain has none.
   - Investments is the fourth tab, after Spending (the Spending page postdates this spec); the Spending page also takes the currency switch.
