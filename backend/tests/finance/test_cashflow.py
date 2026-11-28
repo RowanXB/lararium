@@ -987,6 +987,40 @@ async def test_trading212_corporate_action_cash_no_flow(session, run) -> None:
     assert await flows(session, *march, ()) == []
 
 
+async def test_trading212_corporate_action_tax_stays_spending(session, run) -> None:
+    """Only a corporate action's cash is no flow: a tax on it is no trade fee (it has no leg
+    with a unit), so its mirror stays spending (§4.2, §4.3)."""
+    connection = await t212_connection(run)
+    item = t212_fill(type="CASH_AND_STOCK_ACQUISITION", price=Decimal(0))
+    item["order"]["side"] = "SELL"
+    tax = {
+        "name": "STAMP_DUTY",
+        "quantity": Decimal("0.50"),
+        "currency": "GBP",
+        "chargedAt": "2026-03-02T14:30:00Z",
+    }
+    item["fill"]["walletImpact"] |= {"netValue": Decimal("30"), "taxes": [tax]}
+    await T212Ledger(session, connection).normalize(T212_SUMMARY, T212_META, ("orders", item))
+    march = (date(2026, 3, 1), date(2026, 3, 31))
+    assert [(p[0], p[1], p[2], p[7]) for p in await t212_postings(session, "order:700001")] == [
+        ("Trading 212 Invest ···0001", "ZZQA", Decimal(-3), False),
+        ("Unassigned", "ZZQA", Decimal(3), False),
+        ("Trading 212 Invest ···0001", "GBP", Decimal("30.50"), False),
+        ("Unassigned", "GBP", Decimal("-30.50"), False),
+        ("Trading 212 Invest ···0001", "GBP", Decimal("-0.50"), True),
+        ("Unassigned", "GBP", Decimal("0.50"), False),
+    ]
+
+    [entry] = await flows(session, *march, ())
+    assert (entry.instrument_code, entry.quantity, entry.amount) == (
+        "GBP",
+        Decimal("-0.50"),
+        Decimal("-0.50"),
+    )
+    flow = await cash_flow(session, *march)
+    assert (flow.income, flow.spending) == (0, Decimal("0.50"))
+
+
 def test_trading212_corporate_action_fills_are_the_connectors() -> None:
     """Every fill type the connector posts but a trade and a transfer in kind."""
     assert set(TRADING212_CORPORATE_ACTION_FILLS) == (

@@ -18,8 +18,8 @@ transit): a hidden account's own payment, or its side of a transfer. So is the s
 of a transfer to or from a hidden account (its fee, or its conversion), which posts only to
 In transit and Unassigned and goes with the transfer's accounts.
 
-A trade fee's other side is no flow, and nothing in a corporate action is (investment
-returns design §4.2, §4.3).
+A trade fee's mirror is no flow, nor is the cash of a corporate action; a fee's mirror in a
+corporate action stays one (investment returns design §4.2, §4.3).
 
 The fragments are spliced into a raw `text()` query that binds `:excluded` (the hidden
 accounts' ids), `:skipped` (Opening balances, or none) and `:in_transit`, and in which the
@@ -82,15 +82,27 @@ CORPORATE_ACTION_SQL = (
 )"""
 )
 
+# The posting `p` is the mirror of a fee of its transaction `t`. A connector writes each fee
+# (`is_fee`) on the account and then, after the fees, one posting per instrument on Unassigned
+# against them (`_fees` in the ibkr and trading212 records, `fees` in binance's). So a posting
+# that is no fee, in the instrument of a fee on another account positioned before it, is one.
+FEE_MIRROR_SQL = """(
+    not p.is_fee and exists (
+      select 1 from finance.postings fp
+      where fp.transaction_id = t.id and fp.is_fee and fp.instrument_id = p.instrument_id
+        and fp.account_id <> p.account_id and fp.position < p.position
+    )
+)"""
+
 # The posting `p` (on account `a`, in instrument `i`, of transaction `t`) is a flow's. Money
 # counts, and another asset only when the source states its transaction is income of a kind
 # (a reward and its reversal both count, as money does); a hidden instrument never does.
 #
-# Neither is the other side of a trade fee: the mirror of a fee (`is_fee`) on another account
-# in a trade, in the fee's instrument, which a connector puts on Unassigned. The fee is the
-# trade's cost, charged to its holding's gain, not spending (§4.3). A conversion's fee, or a
-# withdrawal's, is no trade fee and stays a flow. Nor is anything in a corporate action: its
-# cash is the departing security's proceeds, as a sale's would be (§4.2).
+# Neither is the mirror of a trade fee: the fee is the trade's cost, charged to its holding's
+# gain, not spending (§4.3). A conversion's fee, or a withdrawal's, is no trade fee and stays
+# a flow. Nor is the cash of a corporate action, the departing security's proceeds, as a
+# sale's would be (§4.2); a fee's mirror in a corporate action is no trade fee (the event has
+# no leg with a unit), so it stays a flow.
 FLOW_POSTING_SQL = (
     """(
     t.status <> 'void'
@@ -119,19 +131,16 @@ FLOW_POSTING_SQL = (
       where st.settlement_transaction_id = t.id
         and (st.from_account_id = any(:excluded) or st.to_account_id = any(:excluded))
     )
-    and not (
-      not p.is_fee and """
+    and not ("""
     + TRADE_SQL
-    + """
-      and exists (
-        select 1 from finance.postings fp
-        where fp.transaction_id = t.id and fp.is_fee
-          and fp.instrument_id = p.instrument_id and fp.account_id <> p.account_id
-      )
-    )
-    and not """
+    + " and "
+    + FEE_MIRROR_SQL
+    + """)
+    and not ("""
     + CORPORATE_ACTION_SQL
-    + """
+    + " and not "
+    + FEE_MIRROR_SQL
+    + """)
 )"""
 )
 
