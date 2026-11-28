@@ -39,6 +39,20 @@ it("takes the search param over the stored pick", () => {
   expect(result.current[0]).toBe("USD");
 });
 
+it("stores a currency a link brings, so the other tabs open in it too", () => {
+  localStorage.setItem(REPORT_CURRENCY_KEY, "EUR");
+  render("USD");
+  expect(localStorage.getItem(REPORT_CURRENCY_KEY)).toBe("USD");
+  // The link's URL already says it.
+  expect(navigate).not.toHaveBeenCalled();
+});
+
+it("leaves the stored pick alone without a link's currency", () => {
+  localStorage.setItem(REPORT_CURRENCY_KEY, "EUR");
+  render();
+  expect(localStorage.getItem(REPORT_CURRENCY_KEY)).toBe("EUR");
+});
+
 it("takes the stored pick over the setting", async () => {
   localStorage.setItem(REPORT_CURRENCY_KEY, "EUR");
   const { result } = render();

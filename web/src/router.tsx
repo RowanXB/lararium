@@ -18,6 +18,7 @@ import { ImportProfilesPage } from "./pages/ImportProfilesPage";
 import { ImportsPage } from "./pages/ImportsPage";
 import { IncomePage } from "./pages/IncomePage";
 import { InstrumentsPage } from "./pages/InstrumentsPage";
+import { InvestmentsPage } from "./pages/InvestmentsPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { PricesPage } from "./pages/PricesPage";
 import { SpendingPage } from "./pages/SpendingPage";
@@ -32,6 +33,7 @@ const SECTIONS = [
       { to: "/", label: "Overview" },
       { to: "/income", label: "Income" },
       { to: "/spending", label: "Spending" },
+      { to: "/investments", label: "Investments" },
     ],
   },
   {
@@ -157,10 +159,21 @@ const spendingRoute = createRoute({
   },
 });
 
+const investmentsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/investments",
+  validateSearch: readReportSearch,
+  component: function InvestmentsRoute() {
+    const search = investmentsRoute.useSearch();
+    return <InvestmentsPage initialRange={search} initialCurrency={search.currency} />;
+  },
+});
+
 const routeTree = rootRoute.addChildren([
   overviewRoute,
   incomeRoute,
   spendingRoute,
+  investmentsRoute,
   createRoute({ getParentRoute: () => rootRoute, path: "/accounts", component: AccountsPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/accounts/new", component: AddAccountPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/transfers", component: TransfersPage }),

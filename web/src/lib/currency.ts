@@ -1,6 +1,6 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { getFinanceSettings } from "../api";
 
@@ -30,9 +30,18 @@ function stored(): string | undefined {
   }
 }
 
+function store(code: string) {
+  try {
+    localStorage.setItem(REPORT_CURRENCY_KEY, code);
+  } catch {
+    // Blocked storage: the pick lasts as long as the page and its URL.
+  }
+}
+
 // The currency a report page shows: the link's (`initial`, from the search params), else the
 // owner's last pick in this browser, else the setting; undefined until the setting loads.
-// A pick is kept in the browser and in the search params, so a link opens in it too.
+// A pick is kept in the browser and in the search params, so a link opens in it too; a link's
+// currency is kept in the browser as a pick is, so the other report tabs open in it.
 export function useReportCurrency(
   initial?: string,
 ): [code: string | undefined, set: (code: string) => void] {
@@ -40,14 +49,14 @@ export function useReportCurrency(
   const [picked, setPicked] = useState(() => initial ?? stored());
   const settings = useQuery(financeSettingsQuery);
 
+  useEffect(() => {
+    if (initial && initial !== stored()) store(initial);
+  }, [initial]);
+
   const set = useCallback(
     (code: string) => {
       setPicked(code);
-      try {
-        localStorage.setItem(REPORT_CURRENCY_KEY, code);
-      } catch {
-        // Blocked storage: the pick lasts as long as the page and its URL.
-      }
+      store(code);
       void navigate({
         to: ".",
         search: (prev: Record<string, unknown>) => ({ ...prev, currency: code }),
