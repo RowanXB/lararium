@@ -570,7 +570,8 @@ async def get_cash_flow(
 ) -> CashFlowOut:
     """Income and spending by period, category and payee in the currency (an ISO 4217 code;
     the reporting currency by default), without the accounts left out of reports; defaults
-    to the 365 days up to and including today."""
+    to the 365 days up to and including today. Income includes the holdings' gains, and the
+    reconciliation gives what else explains net worth's change."""
     report = await report_currency(session, currency)
     start, end = await _year_to(session, start, end)
     excluded = await accounts.excluded_account_ids(session)
@@ -591,8 +592,9 @@ async def get_income(
 ) -> IncomeOut:
     """What came in by period, category and entry in the currency (an ISO 4217 code; the
     reporting currency by default), without the accounts left out of reports; defaults to
-    the 365 days up to and including today. `category` narrows the entries only
-    ("uncategorised" for none)."""
+    the 365 days up to and including today. The total includes the holdings' gains, listed
+    apart from the entries. `category` narrows the entries and gains only ("uncategorised"
+    for none, "investment" or "fx" for the gains)."""
     report = await report_currency(session, currency)
     start, end = await _year_to(session, start, end)
     excluded = await accounts.excluded_account_ids(session)

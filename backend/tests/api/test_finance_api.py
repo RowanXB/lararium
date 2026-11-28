@@ -437,6 +437,12 @@ async def test_excluding_an_account_and_cash_flow(client) -> None:
         "categories": [],
         "payees": [],
         "hidden_accounts": [],
+        "reconciliation": {
+            "moved_in_kind": "0.000000000000",
+            "non_trade_coin_fees": "0.000000000000",
+            "unexplained": "0.000000000000",
+            "not_spending": "0",
+        },
     }
     bad = await client.get("/api/v1/finance/cash-flow", params={"bucket": "year"})
     assert bad.status_code == 422
@@ -721,6 +727,14 @@ async def test_get_income(client) -> None:
         "categories": [],
         "entries": [],
         "known_categories": [],
+        "gains": [],
+        "fees": "0",
+        "reconciliation": {
+            "moved_in_kind": "0.000000000000",
+            "non_trade_coin_fees": "0.000000000000",
+            "unexplained": "0.000000000000",
+            "not_spending": "0",
+        },
     }
     bad = await client.get("/api/v1/finance/income", params={"bucket": "year"})
     assert bad.status_code == 422

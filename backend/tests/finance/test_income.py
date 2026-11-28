@@ -69,7 +69,8 @@ async def test_entries_totals_and_filters(session, run, make_account, post, btc)
 
     report = await income_report(session, START, END)
 
-    assert (report.total, report.missing_count) == (Decimal("2018.50"), 1)
+    # The unpriced reward, and the coin it leaves in the wallet (investment returns §4.2).
+    assert (report.total, report.missing_count) == (Decimal("2018.50"), 2)
     assert [e.booking_date for e in report.entries] == sorted(
         (e.booking_date for e in report.entries), reverse=True
     )
@@ -92,7 +93,7 @@ async def test_entries_totals_and_filters(session, run, make_account, post, btc)
     assert report.known_categories == ["gift"]
 
     by_account = await income_report(session, START, END, account_id=wallet.id)
-    assert (by_account.total, by_account.missing_count) == (Decimal("5"), 1)
+    assert (by_account.total, by_account.missing_count) == (Decimal("5"), 2)
     assert [e.account_name for e in by_account.entries] == ["Exchange", "Exchange"]
 
     only = await income_report(session, START, END, category="interest")

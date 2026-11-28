@@ -780,6 +780,7 @@ export type CashFlowOut = {
      * Periods
      */
     periods: Array<CashFlowPeriodOut>;
+    reconciliation: ReconciliationOut;
     /**
      * Spending
      */
@@ -1951,6 +1952,42 @@ export type IncomeEntryOut = {
 };
 
 /**
+ * IncomeGainOut
+ *
+ * One holding's gain over the range: no transaction, so no category to pick.
+ */
+export type IncomeGainOut = {
+    /**
+     * Account Id
+     */
+    account_id: string;
+    /**
+     * Account Name
+     */
+    account_name: string;
+    /**
+     * Amount
+     */
+    amount: string;
+    /**
+     * Category
+     */
+    category: 'investment' | 'fx';
+    /**
+     * Fees
+     */
+    fees: string;
+    /**
+     * Instrument
+     */
+    instrument: string;
+    /**
+     * Instrument Id
+     */
+    instrument_id: string;
+};
+
+/**
  * IncomeOut
  *
  * What came in over a range, in the report currency.
@@ -1977,6 +2014,14 @@ export type IncomeOut = {
      */
     entries: Array<IncomeEntryOut>;
     /**
+     * Fees
+     */
+    fees: string;
+    /**
+     * Gains
+     */
+    gains: Array<IncomeGainOut>;
+    /**
      * Known Categories
      */
     known_categories: Array<string>;
@@ -1988,6 +2033,7 @@ export type IncomeOut = {
      * Periods
      */
     periods: Array<IncomePeriodOut>;
+    reconciliation: ReconciliationOut;
     /**
      * Start
      */
@@ -2372,6 +2418,32 @@ export type QifProfileConfig = {
     format: 'qif';
     sign?: Sign;
     timezone?: TimezoneName | null;
+};
+
+/**
+ * ReconciliationOut
+ *
+ * What else explains net worth's change over the range: net worth's change is income
+ * less spending, plus moved in kind, coins spent on non-trade fees and unexplained, less
+ * not spending, plus what a missing price or rate leaves out (investment returns §4.6).
+ */
+export type ReconciliationOut = {
+    /**
+     * Moved In Kind
+     */
+    moved_in_kind: string;
+    /**
+     * Non Trade Coin Fees
+     */
+    non_trade_coin_fees: string;
+    /**
+     * Not Spending
+     */
+    not_spending: string;
+    /**
+     * Unexplained
+     */
+    unexplained: string;
 };
 
 /**

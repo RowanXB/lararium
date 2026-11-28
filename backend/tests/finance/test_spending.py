@@ -8,6 +8,7 @@ from hypothesis import strategies as st
 from sqlalchemy import text
 
 from lararium.modules.finance.cashflow import cash_flow
+from lararium.modules.finance.gain_reports import holding_gains, holdings_left_out
 from lararium.modules.finance.instruments import set_hidden
 from lararium.modules.finance.ledger import (
     CounterpartyFields,
@@ -325,7 +326,9 @@ async def test_agrees_with_cash_flow(session, run, make_account, post, gbp, btc,
             report = await spending_report(session, START, END, bucket, excluded)
             flow = await cash_flow(session, START, END, bucket, excluded)
             assert report.total == flow.spending
-            assert report.missing_count == flow.missing_count
+            # The cash flow also counts the holdings without a value (the unpriced coin's).
+            gains = await holding_gains(session, START, END, bucket, excluded, currency_id=gbp.id)
+            assert report.missing_count == flow.missing_count - holdings_left_out(gains)
             assert sum((c.amount for c in report.categories), Decimal(0)) == report.total
             assert sum((p.total for p in report.periods), Decimal(0)) == report.total
             for period in report.periods:

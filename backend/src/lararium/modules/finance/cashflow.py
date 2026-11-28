@@ -29,14 +29,17 @@ A category is whatever text decides it, not one of a fixed list: the owner's cat
 whole transaction; else, for income only, the kind of income the source states; else the
 source's own category (income-categories design §4.2). `flows` is the one definition of a
 flow, its category and its value, which every report reads.
+
+The cash-flow report also counts the holdings' gains in each period (gain_reports) as
+income, under "investment" and "fx", and returns what else explains net worth's change
+over the range (investment returns design §4.4, §4.6).
 """
 
 from collections import defaultdict
-from collections.abc import Collection
-from dataclasses import dataclass
-from datetime import date, timedelta
+from collections.abc import Collection, Iterable
+from dataclasses import dataclass, replace
+from datetime import date
 from decimal import Decimal
-from typing import Literal
 from uuid import UUID
 
 from sqlalchemy import any_, bindparam, select, text
@@ -53,13 +56,14 @@ from lararium.modules.finance.flow_postings import (
     flow_bindparams,
     flow_params,
 )
+from lararium.modules.finance.gain_reports import holding_gains, holdings_left_out
+from lararium.modules.finance.gains import Reconciliation
 from lararium.modules.finance.owner_categories import OWNER_CATEGORY_SQL
 from lararium.modules.finance.report_currency import ReportCurrency, report_currency
+from lararium.modules.finance.report_periods import Bucket, period_start, periods_of
 from lararium.modules.finance.report_scale import REPORT_PLACES
 from lararium.modules.finance.system_accounts import system_account_ids
 from lararium.modules.finance.valuation import UNIT_VALUE_LATERAL, require_series_range
-
-Bucket = Literal["day", "week", "month"]
 
 TOP_PAYEES = 10
 
@@ -131,14 +135,20 @@ class CashFlow:
     end: date
     bucket: Bucket
     currency: str  # the report currency's code
-    income: Decimal
+    income: Decimal  # the holdings' gains included
     spending: Decimal  # positive: what went out
     net: Decimal  # income less spending
-    missing_count: int  # flows left out for lack of a price or an FX rate
+    # Flows, and holdings in any period, left out for lack of a price or an FX rate.
+    missing_count: int
     periods: list[PeriodTotal]  # every period of the range, in order
-    categories: list[CategoryTotal]  # largest spending first
+    # Largest spending first; the gains under "investment" and "fx", as income.
+    categories: list[CategoryTotal]
     payees: list[PayeeTotal]  # the TOP_PAYEES largest, by spending
     hidden_accounts: list[HiddenAccountTotal]  # by name; their moves are flows like any other
+    # What else explains net worth's change over the range: net worth's change is net plus
+    # moved in kind, coins spent on non-trade fees and unexplained, less not spending, plus
+    # what missing_count leaves out (investment returns design §4.6).
+    reconciliation: Reconciliation
 
 
 # Each amount and share is rounded once to the reports' scale (report_scale).
@@ -228,31 +238,6 @@ _FLOWS = (
 )
 
 
-def period_start(day: date, bucket: Bucket) -> date:
-    if bucket == "month":
-        return day.replace(day=1)
-    if bucket == "week":
-        return day - timedelta(days=day.weekday())
-    return day
-
-
-def _next_period(start: date, bucket: Bucket) -> date | None:
-    """The first day of the period after the one starting on `start`; None past the last day."""
-    try:
-        if bucket == "month":
-            return date(start.year + start.month // 12, start.month % 12 + 1, 1)
-        return start + timedelta(days=7 if bucket == "week" else 1)
-    except (OverflowError, ValueError):
-        return None
-
-
-def periods_of(start: date, end: date, bucket: Bucket) -> list[date]:
-    periods = [period_start(start, bucket)]
-    while (following := _next_period(periods[-1], bucket)) is not None and following <= end:
-        periods.append(following)
-    return periods
-
-
 async def _splits(
     session: AsyncSession, transaction_ids: Collection[UUID]
 ) -> dict[UUID, list[tuple[str, Decimal]]]:
@@ -290,6 +275,21 @@ def _by_category(
         left -= share
     shares.append((splits[-1][0], left))
     return shares
+
+
+def counts_as_income(flow: Flow) -> bool:
+    """Income, not spending: positive, and no refund (a refund is negative spending)."""
+    return flow.amount is not None and flow.amount > 0 and not flow.refund
+
+
+def not_spending(entries: Iterable[Flow]) -> Decimal:
+    """What spending leaves out because the source marks it not spending (include_in_spending
+    false): what it would have counted, an outflow as a positive figure."""
+    left_out = Decimal(0)
+    for e in entries:
+        if e.amount is not None and not counts_as_income(e) and e.include_in_spending is False:
+            left_out -= e.amount
+    return left_out
 
 
 async def flows(
@@ -335,7 +335,8 @@ async def cash_flow(
     Every flow counts alike in the totals, periods, categories and payees, a move to or
     from one of the `excluded` accounts too (`flows`); the moves are also totalled by hidden
     account. Spending the source itself marks as not spending (include_in_spending false) is
-    left out, which never applies to a move.
+    left out, which never applies to a move. The holdings' gains in each period are income
+    in it, under the categories "investment" and "fx" (investment returns design §4.4).
     """
     currency = currency or await report_currency(session, None)
     entries = await flows(session, start, end, excluded, currency_id=currency.id)
@@ -356,7 +357,7 @@ async def cash_flow(
             continue
         period = period_start(entry.day, bucket)
         shares = _by_category(amount, entry.category, splits[entry.transaction_id])
-        if amount > 0 and not entry.refund:
+        if counts_as_income(entry):
             income_by_period[period] += amount
             for category, share in shares:
                 income_by_category[category] += share
@@ -378,6 +379,12 @@ async def cash_flow(
                 total.moved_in + max(amount, zero),
                 total.moved_out + max(-amount, zero),
             )
+
+    gains = await holding_gains(session, start, end, bucket, excluded, currency_id=currency.id)
+    for gain in gains.gains:
+        income_by_period[period_start(gain.period, bucket)] += gain.amount
+        income_by_category[gain.category] += gain.amount
+    missing_count += holdings_left_out(gains)
 
     categories = [
         CategoryTotal(category, income_by_category[category], spending_by_category[category])
@@ -403,4 +410,5 @@ async def cash_flow(
         categories=categories,
         payees=[PayeeTotal(name, spending) for name, spending in payees[:TOP_PAYEES]],
         hidden_accounts=sorted(hidden.values(), key=lambda h: (h.name, h.account_id)),
+        reconciliation=replace(gains.reconciliation, not_spending=not_spending(entries)),
     )

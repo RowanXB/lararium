@@ -262,7 +262,8 @@ async def test_other_currencies_use_the_rate_of_the_day(session, run, move, usd,
 
     flow = await cash_flow(session, START, END)
 
-    assert (flow.spending, flow.missing_count) == (Decimal("8.0"), 1)
+    # The EUR flow, and the bank's EUR, which has no value either (investment returns §4.2).
+    assert (flow.spending, flow.missing_count) == (Decimal("8.0"), 2)
 
 
 async def test_an_excluded_account_is_left_out_of_every_report(
@@ -691,8 +692,12 @@ async def test_coin_reward_valued_on_its_day(
 
     flow = await cash_flow(session, START, END)
 
-    assert (flow.income, flow.missing_count) == (Decimal("4.25"), 0)
-    assert flow.categories == [CategoryTotal("reward", Decimal("4.25"), Decimal("0"))]
+    # The reward, and the coin's gain from 50000 to 60000 since (investment returns §4.4).
+    assert (flow.income, flow.missing_count) == (Decimal("5.10"), 0)
+    assert flow.categories == [
+        CategoryTotal("reward", Decimal("4.25"), Decimal("0")),
+        CategoryTotal("investment", Decimal("0.85"), Decimal("0")),
+    ]
     [entry] = await flows(session, START, END, ())
     assert (entry.transaction_id, entry.day, entry.account_id, entry.account_name) == (
         tx.id,
@@ -722,7 +727,8 @@ async def test_coin_reward_without_price_is_missing(
 
     flow = await cash_flow(session, START, END)
 
-    assert (flow.income, flow.missing_count) == (Decimal("100"), 1)
+    # The reward, and the coin it leaves in the wallet, which has no value either.
+    assert (flow.income, flow.missing_count) == (Decimal("100"), 2)
 
 
 async def test_coin_reward_without_fx_rate_is_missing(
@@ -741,11 +747,12 @@ async def test_coin_reward_without_fx_rate_is_missing(
 
     flow = await cash_flow(session, START, END)
 
-    assert (flow.income, flow.missing_count) == (Decimal("0"), 1)
+    # The reward, and the coin it leaves in the wallet, which has no value either.
+    assert (flow.income, flow.missing_count) == (Decimal("0"), 2)
 
 
 async def test_coin_without_income_kind_is_not_a_flow(
-    session, run, make_account, unassigned, usd
+    session, run, make_account, unassigned, usd, gbp
 ) -> None:
     """A coin spent on a fee, or a security arriving from nowhere, is not money: only a
     source's income kind makes an asset other than money a flow."""
@@ -761,6 +768,7 @@ async def test_coin_without_income_kind_is_not_a_flow(
             price=Decimal("10"),
             as_of_date=day,
         )
+    await _usd_rate(run, usd, gbp, day)  # so the coins held have a value
     await _reward(run, wallet, unassigned, bnb, "-0.01", day)  # a fee paid in BNB
     await _reward(run, wallet, unassigned, stock, "1", day)  # a share arriving
 
@@ -875,11 +883,22 @@ async def _usd_rate(run, usd, gbp, day: date) -> None:
     )
 
 
+async def _stock_price(run, stock, usd, day: date, price: str) -> None:
+    await run(
+        record_price,
+        instrument_id=stock.id,
+        quote_instrument_id=usd.id,
+        price=Decimal(price),
+        as_of_date=day,
+    )
+
+
 async def test_trade_fee_not_spending(session, run, make_account, unassigned, usd, gbp) -> None:
     """A trade's commission is the trade's cost (§4.3): its Unassigned side is no flow."""
     broker, stock = await _broker_and_stock(run, make_account, usd)
     day = date(2026, 11, 2)
     await _usd_rate(run, usd, gbp, day)
+    await _stock_price(run, stock, usd, day, "100")
     await run(
         post_transaction,
         TransactionInput(
@@ -903,6 +922,8 @@ async def test_trade_fee_not_spending(session, run, make_account, unassigned, us
     assert await flows(session, START, END, ()) == []
     flow = await cash_flow(session, START, END)
     assert (flow.spending, flow.missing_count) == (0, 0)
+    # Bought at the market price, the shares' gain is the commission's 0.8 GBP lost.
+    assert flow.income == Decimal("-0.8")
 
 
 async def test_fx_conversion_fee_still_spending(
@@ -910,6 +931,7 @@ async def test_fx_conversion_fee_still_spending(
 ) -> None:
     """A conversion has no leg with a unit on a security, so its fee is no trade fee."""
     broker = await make_account(name="Broker", subtype="broker", balance_mode="transactions")
+    await _usd_rate(run, usd, gbp, date(2026, 11, 2))  # so the dollars bought have a value
     await run(
         post_transaction,
         TransactionInput(
@@ -942,6 +964,7 @@ async def test_corporate_action_cash_no_flow(
     broker, stock = await _broker_and_stock(run, make_account, usd)
     day = date(2026, 11, 2)
     await _usd_rate(run, usd, gbp, day)
+    await _stock_price(run, stock, usd, day, "10")  # so the shares given up have a value
     action = await run(
         post_transaction,
         TransactionInput(

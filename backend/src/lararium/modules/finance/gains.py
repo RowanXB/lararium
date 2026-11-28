@@ -68,7 +68,12 @@ class Reconciliation:
 class Gains:
     gains: list[HoldingGain]  # non-zero only (an amount or fees), by period then key
     reconciliation: Reconciliation
-    missing_count: int  # holding-periods left out
+    # The holdings left out of a period (its first day) for lack of a price or an FX rate.
+    missing: frozenset[tuple[HoldingKey, date]]
+
+    @property
+    def missing_count(self) -> int:  # holding-periods left out
+        return len(self.missing)
 
 
 def _round(amount: Decimal) -> Decimal:
@@ -369,7 +374,7 @@ def _compute(events: Events, periods: Sequence[tuple[date, date]]) -> Gains:
             unexplained=_round(unexplained),
             not_spending=_round(_ZERO),
         ),
-        missing_count=len(missing),
+        missing=frozenset((key, periods[period][0]) for key, period in missing),
     )
 
 

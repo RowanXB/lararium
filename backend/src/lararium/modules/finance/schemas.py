@@ -29,6 +29,7 @@ from lararium.modules.finance.accounts import (
     TaxWrapper,
 )
 from lararium.modules.finance.cashflow import Bucket
+from lararium.modules.finance.gains import Category
 from lararium.modules.finance.identifiers import HeldKind, IdentifierKind
 from lararium.modules.finance.importing.profiles import ProfileConfig, TimeUnit
 from lararium.modules.finance.importing.staging import BatchStatus, RowKind, RowStatus
@@ -363,6 +364,17 @@ class CashFlowHiddenAccountOut(_Out):
     moved_out: DecimalStr  # into the hidden account: spending
 
 
+class ReconciliationOut(_Out):
+    """What else explains net worth's change over the range: net worth's change is income
+    less spending, plus moved in kind, coins spent on non-trade fees and unexplained, less
+    not spending, plus what a missing price or rate leaves out (investment returns §4.6)."""
+
+    moved_in_kind: DecimalStr  # arrivals less departures in kind, opening balances, at market
+    non_trade_coin_fees: DecimalStr  # negative: coins spent on fees outside a trade
+    unexplained: DecimalStr  # snapshot drift, and a snapshots account's change
+    not_spending: DecimalStr  # positive: outflows the source marks not spending
+
+
 class CashFlowOut(_Out):
     """Income and spending in the report currency; spending is positive."""
 
@@ -379,6 +391,7 @@ class CashFlowOut(_Out):
     payees: list[CashFlowPayeeOut]
     # Moves to and from each hidden account, which are flows in every total above too.
     hidden_accounts: list[CashFlowHiddenAccountOut]
+    reconciliation: ReconciliationOut
 
 
 class IncomeCategoryOut(_Out):
@@ -411,6 +424,18 @@ class IncomeEntryOut(_Out):
     hidden_account_name: str | None  # moved in from this hidden account
 
 
+class IncomeGainOut(_Out):
+    """One holding's gain over the range: no transaction, so no category to pick."""
+
+    account_id: UUID
+    account_name: str
+    instrument_id: UUID
+    instrument: str  # a currency code or an asset's symbol
+    category: Category  # investment, or fx for money
+    amount: DecimalStr  # report currency, the fees already taken off
+    fees: DecimalStr  # the trade fees charged to it, positive
+
+
 class IncomeOut(_Out):
     """What came in over a range, in the report currency."""
 
@@ -424,6 +449,9 @@ class IncomeOut(_Out):
     categories: list[IncomeCategoryOut]
     entries: list[IncomeEntryOut]
     known_categories: list[str]
+    gains: list[IncomeGainOut]  # largest first by absolute amount
+    fees: DecimalStr  # the trade fees charged to the gains
+    reconciliation: ReconciliationOut
 
 
 class SpendingCategoryOut(_Out):
