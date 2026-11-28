@@ -43,6 +43,7 @@ from lararium.modules.finance import (
 )
 from lararium.modules.finance.importing import catalog, commit, parsed, profiles, staging
 from lararium.modules.finance.money import to_plain_str
+from lararium.modules.finance.report_currency import report_currency
 from lararium.modules.finance.schemas import (
     AccountClose,
     AccountCreate,
@@ -516,13 +517,18 @@ async def get_holdings(
     session: SessionDep,
     day: Annotated[date | None, Query(alias="date")] = None,
     all_accounts: bool = False,
+    currency: str | None = None,
 ) -> list[HoldingOut]:
-    """Holdings valued in the reporting currency, without the accounts left out of reports
-    unless `all_accounts`; the date defaults to today."""
+    """Holdings valued in the currency (an ISO 4217 code; the reporting currency by default),
+    without the accounts left out of reports unless `all_accounts`; the date defaults to
+    today."""
+    report = await report_currency(session, currency)
     excluded: frozenset[UUID] = (
         frozenset() if all_accounts else await accounts.excluded_account_ids(session)
     )
-    rows = await valuation.holdings_asof(session, day or await _today(session), excluded)
+    rows = await valuation.holdings_asof(
+        session, day or await _today(session), excluded, currency_id=report.id
+    )
     return [HoldingOut.model_validate(row) for row in rows]
 
 
@@ -539,13 +545,18 @@ async def _year_to(
 
 @router.get("/net-worth", name="get_net_worth")
 async def get_net_worth(
-    session: SessionDep, start: date | None = None, end: date | None = None
+    session: SessionDep,
+    start: date | None = None,
+    end: date | None = None,
+    currency: str | None = None,
 ) -> list[NetWorthPointOut]:
-    """Daily net worth, without the accounts left out of reports; defaults to the 365 days up
-    to and including today."""
+    """Daily net worth in the currency (an ISO 4217 code; the reporting currency by default),
+    without the accounts left out of reports; defaults to the 365 days up to and including
+    today."""
+    report = await report_currency(session, currency)
     start, end = await _year_to(session, start, end)
     excluded = await accounts.excluded_account_ids(session)
-    points = await valuation.net_worth_series(session, start, end, excluded)
+    points = await valuation.net_worth_series(session, start, end, excluded, currency_id=report.id)
     return [NetWorthPointOut.model_validate(point) for point in points]
 
 

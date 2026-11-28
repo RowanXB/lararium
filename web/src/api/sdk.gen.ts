@@ -478,8 +478,9 @@ export const recordFxRate = <ThrowOnError extends boolean = false>(options: Opti
 /**
  * Get Holdings
  *
- * Holdings valued in the reporting currency, without the accounts left out of reports
- * unless `all_accounts`; the date defaults to today.
+ * Holdings valued in the currency (an ISO 4217 code; the reporting currency by default),
+ * without the accounts left out of reports unless `all_accounts`; the date defaults to
+ * today.
  */
 export const getHoldings = <ThrowOnError extends boolean = false>(options?: Options<GetHoldingsData, ThrowOnError>): RequestResult<GetHoldingsResponses, GetHoldingsErrors, ThrowOnError> => (options?.client ?? client).get<GetHoldingsResponses, GetHoldingsErrors, ThrowOnError>({ url: '/api/v1/finance/holdings', ...options });
 
@@ -600,8 +601,9 @@ export const updateInstrument = <ThrowOnError extends boolean = false>(options: 
 /**
  * Get Net Worth
  *
- * Daily net worth, without the accounts left out of reports; defaults to the 365 days up
- * to and including today.
+ * Daily net worth in the currency (an ISO 4217 code; the reporting currency by default),
+ * without the accounts left out of reports; defaults to the 365 days up to and including
+ * today.
  */
 export const getNetWorth = <ThrowOnError extends boolean = false>(options?: Options<GetNetWorthData, ThrowOnError>): RequestResult<GetNetWorthResponses, GetNetWorthErrors, ThrowOnError> => (options?.client ?? client).get<GetNetWorthResponses, GetNetWorthErrors, ThrowOnError>({ url: '/api/v1/finance/net-worth', ...options });
 

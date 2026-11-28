@@ -4259,6 +4259,10 @@ export type GetHoldingsData = {
          * All Accounts
          */
         all_accounts?: boolean;
+        /**
+         * Currency
+         */
+        currency?: string | null;
     };
     url: '/api/v1/finance/holdings';
 };
@@ -4682,6 +4686,10 @@ export type GetNetWorthData = {
          * End
          */
         end?: string | null;
+        /**
+         * Currency
+         */
+        currency?: string | null;
     };
     url: '/api/v1/finance/net-worth';
 };

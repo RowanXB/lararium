@@ -189,6 +189,26 @@ async def test_net_worth_defaults_to_365_days_up_to_today(client) -> None:
     assert points[-1]["day"] == datetime.now(ZoneInfo("Europe/London")).date().isoformat()
 
 
+async def test_net_worth_currency_param(client) -> None:
+    account_id, gbp_id = await _account(client), await _gbp_id(client)
+    snapshot = {"instrument_id": gbp_id, "quantity": "100", "as_of": "2026-11-01T12:00:00Z"}
+    await client.post(f"/api/v1/finance/accounts/{account_id}/snapshots", json=snapshot)
+    rate = {"base": "GBP", "quote": "USD", "rate": "1.25", "as_of_date": "2026-11-01"}
+    assert (await client.post("/api/v1/finance/fx-rates", json=rate)).is_success
+    day = {"start": "2026-11-02", "end": "2026-11-02"}
+    url = "/api/v1/finance/net-worth"
+    [gbp] = (await client.get(url, params=day)).json()
+    [usd] = (await client.get(url, params=day | {"currency": "usd"})).json()
+    assert (gbp["value"], usd["value"]) == ("100", "125.00")
+    holdings = {"date": "2026-11-02", "currency": "USD"}
+    [row] = (await client.get("/api/v1/finance/holdings", params=holdings)).json()
+    assert row["value"] == "125.00"
+    for path in ("net-worth", "holdings"):
+        bad = await client.get(f"/api/v1/finance/{path}", params={"currency": "XYZ"})
+        assert bad.status_code == 422
+        assert bad.json()["detail"]["error"] == "not_a_currency"
+
+
 def test_openapi_operation_ids_and_decimal_schema() -> None:
     document = json.loads(render_openapi())
     operation_ids = {
