@@ -363,7 +363,7 @@ Automatic same-currency pairing still requires equal amounts (builder-check call
 
 **Trading 212 Invest ↔ ISA** (`TRANSFER`, none yet): both rows are from connected accounts; with neither naming the other, they open no transfer by themselves. The connector identifies a `TRANSFER` as the account's sibling when the owner has exactly two Trading 212 connections, so the pair is mutually identified and matched by M4 (same currency, same amount). Task 0 cannot verify it (no data); the real check after the first such transfer does (§10).
 
-**eToro Money ↔ MoneyFarm.** MoneyFarm is a snapshots account and carries no identifier, so eToro Money's leg goes to Unassigned; MoneyFarm's balance moves in the same sync's snapshot, so net worth does not dip.
+**eToro Money ↔ MoneyFarm.** MoneyFarm is a snapshots account and carries no identifier, so eToro Money's leg goes to Unassigned; MoneyFarm's balance moves in the same sync's snapshot, so net worth does not dip. Superseded: the leg now posts on the MoneyFarm account itself, so the transfer is a move between own accounts and no flow (investment-returns design §4.2a, `etoro-norm-7`).
 
 ### 5.13 Notifications
 
