@@ -540,11 +540,15 @@ class InvestmentSaleOut(_Out):
 
 
 class InvestmentTotalsOut(_Out):
-    """The holdings' figures added up; unknown ones are left out (missing_count)."""
+    """The holdings' figures added up. Value is all of it; cost, known value and since
+    bought are the part of known cost, so known value less cost is since bought. Holdings
+    without a value or a range gain are left out of those figures (missing_count)."""
 
-    cost: DecimalStr
-    value: DecimalStr
-    gain_since_bought: DecimalStr
+    value: DecimalStr  # every member's value
+    cost: DecimalStr  # of the known part
+    known_value: DecimalStr  # the value of the known part
+    gain_since_bought: DecimalStr  # known value less cost
+    unknown_cost_count: int  # members holding some quantity of unknown cost
     range_gain: DecimalStr
     range_fees: DecimalStr
 

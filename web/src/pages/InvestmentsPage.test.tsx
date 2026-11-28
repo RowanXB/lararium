@@ -67,10 +67,13 @@ const ETH = {
   gain_since_bought_pct: null,
   range_gain: "120.00",
 };
+// Cost, known value and since bought are of the known part: ETH's value is in value only.
 const TOTALS = {
-  cost: "17400.00",
   value: "28150.00",
+  cost: "17400.00",
+  known_value: "25250.00",
   gain_since_bought: "7850.00",
+  unknown_cost_count: 1,
   range_gain: "-476.20",
   range_fees: "4.00",
 };
@@ -101,7 +104,9 @@ const REPORT = {
       name: "Broker",
       cost: "9400.00",
       value: "11050.00",
+      known_value: "11050.00",
       gain_since_bought: "1650.00",
+      unknown_cost_count: 0,
       range_gain: "303.80",
       range_fees: "4.00",
     },
@@ -110,7 +115,9 @@ const REPORT = {
       name: "Cold wallet",
       cost: "8000.00",
       value: "17100.00",
+      known_value: "14200.00",
       gain_since_bought: "6200.00",
+      unknown_cost_count: 1,
       range_gain: "-780.00",
       range_fees: "0",
     },
@@ -167,7 +174,7 @@ it("test renders holdings grouped by account", async () => {
     "Broker£9,400.00£11,050.00£1,650.00£303.80£4.00",
     "VWRL120£9,400.00£11,050.00£1,650.0017.6%£310.00£4.00",
     "USD cash250-£6.20FX—",
-    "Cold wallet£8,000.00£17,100.00£6,200.00-£780.00—",
+    "Cold wallet£8,000.00*£17,100.00£6,200.00*-£780.00—",
     "BTC0.4£8,000.00£14,200.00£6,200.0077.5%-£900.00—",
     "ETH1.21.2 of unknown costunknown*£2,900.00unknown*£120.00—",
   ]);
@@ -176,6 +183,23 @@ it("test renders holdings grouped by account", async () => {
   );
   expect(screen.getByText("Since bought", { selector: "p" }).nextSibling).toHaveTextContent(
     "£7,850.00",
+  );
+});
+
+it("test totals mark the part of known cost", async () => {
+  renderPage();
+
+  await screen.findByText("VWRL");
+  const figure = (label: string) => screen.getByText(label, { selector: "p" }).nextSibling;
+  // Value is all of it; cost and since bought are the known part's, marked.
+  expect(figure("Value")).toHaveTextContent(/^£28,150.00$/);
+  expect(figure("Cost")).toHaveTextContent(/^£17,400.00\*$/);
+  expect(figure("Since bought")).toHaveTextContent(/^£7,850.00\*$/);
+  expect(
+    screen.getByText(/1 holding has some of its quantity at unknown cost/),
+  ).toHaveTextContent(
+    "1 holding has some of its quantity at unknown cost. Cost and since bought cover only " +
+      "the part of known cost, worth £25,250.00 of the £28,150.00 value.",
   );
 });
 
@@ -229,7 +253,12 @@ it("test unknown cost shown as unknown", async () => {
 
 it("test no unknown-cost note when every cost is known", async () => {
   vi.mocked(getInvestments).mockResolvedValue({
-    data: { ...REPORT, holdings: [HOLDING, BTC] },
+    data: {
+      ...REPORT,
+      holdings: [HOLDING, BTC],
+      groups: [REPORT.groups[0], { ...REPORT.groups[1], unknown_cost_count: 0 }],
+      total: { ...TOTALS, known_value: TOTALS.value, unknown_cost_count: 0 },
+    },
   } as never);
   renderPage();
 

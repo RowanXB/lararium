@@ -2171,6 +2171,10 @@ export type InvestmentGroupOut = {
      */
     key: string;
     /**
+     * Known Value
+     */
+    known_value: string;
+    /**
      * Name
      */
     name: string;
@@ -2182,6 +2186,10 @@ export type InvestmentGroupOut = {
      * Range Gain
      */
     range_gain: string;
+    /**
+     * Unknown Cost Count
+     */
+    unknown_cost_count: number;
     /**
      * Value
      */
@@ -2316,7 +2324,9 @@ export type InvestmentSaleOut = {
 /**
  * InvestmentTotalsOut
  *
- * The holdings' figures added up; unknown ones are left out (missing_count).
+ * The holdings' figures added up. Value is all of it; cost, known value and since
+ * bought are the part of known cost, so known value less cost is since bought. Holdings
+ * without a value or a range gain are left out of those figures (missing_count).
  */
 export type InvestmentTotalsOut = {
     /**
@@ -2328,6 +2338,10 @@ export type InvestmentTotalsOut = {
      */
     gain_since_bought: string;
     /**
+     * Known Value
+     */
+    known_value: string;
+    /**
      * Range Fees
      */
     range_fees: string;
@@ -2335,6 +2349,10 @@ export type InvestmentTotalsOut = {
      * Range Gain
      */
     range_gain: string;
+    /**
+     * Unknown Cost Count
+     */
+    unknown_cost_count: number;
     /**
      * Value
      */

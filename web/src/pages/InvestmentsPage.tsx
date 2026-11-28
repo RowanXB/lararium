@@ -108,12 +108,36 @@ function Fees({ value, currency }: { value: string; currency: string }) {
   );
 }
 
-function Figure({ label, value }: { label: string; value: string }) {
+function Figure({
+  label,
+  value,
+  marked = false,
+}: {
+  label: string;
+  value: string;
+  marked?: boolean;
+}) {
   return (
     <div>
       <p className="text-sm text-muted-foreground">{label}</p>
-      <p className="text-2xl font-semibold tabular-nums">{value}</p>
+      <p className="text-2xl font-semibold tabular-nums">
+        {value}
+        {marked && <Mark />}
+      </p>
     </div>
+  );
+}
+
+// The totals' cost and since bought are the part of known cost; value is all of it.
+function unknownCostMessage(total: InvestmentsOut["total"], currency: string): string {
+  const count = total.unknown_cost_count;
+  const holdings =
+    count === 1
+      ? "1 holding has some of its quantity at unknown cost"
+      : `${count} holdings have some of their quantity at unknown cost`;
+  return (
+    `${holdings}. Cost and since bought cover only the part of known cost, worth ` +
+    `${formatMoney(total.known_value, currency)} of the ${formatMoney(total.value, currency)} value.`
   );
 }
 
@@ -126,14 +150,19 @@ function GroupRow({
   label: string;
   currency: string;
 }) {
+  // Cost and since bought are of the known part; value is all of it.
+  const partlyUnknown = group.unknown_cost_count > 0;
   return (
     <TableRow className="bg-muted/40 font-medium hover:bg-muted/40">
       <TableCell>{label}</TableCell>
       <TableCell />
-      <TableCell className="text-right tabular-nums">{formatMoney(group.cost, currency)}</TableCell>
+      <TableCell className="text-right tabular-nums">
+        <Money value={group.cost} currency={currency} marked={partlyUnknown} />
+      </TableCell>
       <TableCell className="text-right tabular-nums">{formatMoney(group.value, currency)}</TableCell>
       <TableCell className="text-right tabular-nums">
         <Gain value={group.gain_since_bought} currency={currency} />
+        {partlyUnknown && <Mark />}
       </TableCell>
       <TableCell className="text-right tabular-nums">
         <Gain value={group.range_gain} currency={currency} />
@@ -385,6 +414,7 @@ export function InvestmentsPage({
   });
 
   const data = report.data;
+  const partlyUnknown = data !== undefined && data.total.unknown_cost_count > 0;
   const error = settings.error ?? report.error;
 
   return (
@@ -412,16 +442,26 @@ export function InvestmentsPage({
           )}
           <div className="flex flex-wrap gap-10">
             <Figure label="Value" value={formatMoney(data.total.value, data.currency)} />
-            <Figure label="Cost" value={formatMoney(data.total.cost, data.currency)} />
+            <Figure
+              label="Cost"
+              value={formatMoney(data.total.cost, data.currency)}
+              marked={partlyUnknown}
+            />
             <Figure
               label="Since bought"
               value={formatMoney(data.total.gain_since_bought, data.currency)}
+              marked={partlyUnknown}
             />
             <Figure label="This range" value={formatMoney(data.total.range_gain, data.currency)} />
             {!isZeroDecimal(data.total.range_fees) && (
               <Figure label="Fees" value={formatMoney(data.total.range_fees, data.currency)} />
             )}
           </div>
+          {partlyUnknown && (
+            <p className="text-sm text-muted-foreground">
+              <Mark /> {unknownCostMessage(data.total, data.currency)}
+            </p>
+          )}
 
           <Card>
             <CardHeader>

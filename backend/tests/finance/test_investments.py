@@ -212,6 +212,58 @@ async def test_cost_and_since_bought(
     )
 
 
+async def test_totals_add_up_for_the_known_part(
+    session, run, make_account, unassigned, opening, gbp, acme
+) -> None:
+    """A total's value is all of its members' value; its cost, known value and since bought
+    are the known part's, so known value less cost is since bought, and the members holding
+    some quantity of unknown cost are counted. A holding without a value is in none of them
+    (missing_count)."""
+    broker = await make_account(name="Broker", subtype="broker", balance_mode="transactions")
+    mixed = await make_account(name="Mixed", subtype="broker", balance_mode="transactions")
+    isa = await make_account(name="ISA", subtype="broker", balance_mode="transactions")
+    unpriced = await run(
+        create_instrument,
+        kind="equity",
+        symbol="NOPR",
+        name="No Price plc",
+        decimals=4,
+        quote_instrument_id=gbp.id,
+        identifiers=[],
+    )
+    await _prices(session, acme, gbp, {SETUP: Decimal(100), date(2026, 11, 1): Decimal(150)})
+    await _cash(run, broker, gbp, 2000, unassigned)
+    await _buy(run, broker, acme, 10, 100, gbp, SETUP)
+    await _buy(run, broker, unpriced, 2, 50, gbp, SETUP, hour=13)
+    await _post(run, SETUP, [P(mixed.id, acme.id, Decimal(5)), P(opening, acme.id, Decimal(-5))])
+    await _cash(run, mixed, gbp, 500, unassigned)
+    await _buy(run, mixed, acme, 5, 100, gbp, SETUP, hour=13)
+    await _post(run, SETUP, [P(isa.id, acme.id, Decimal(5)), P(opening, acme.id, Decimal(-5))])
+
+    report = await investments_report(session, START, END, ())
+    assert report.missing_count == 1  # NOPR, without a value
+    sums = {
+        g.name: (g.value, g.cost, g.known_value, g.gain_since_bought, g.unknown_cost_count)
+        for g in report.groups
+    }
+    assert sums == {
+        "Broker": (Decimal(1500), Decimal(1000), Decimal(1500), Decimal(500), 0),
+        # Half of unknown cost: the known half cost 500 and is worth 750.
+        "Mixed": (Decimal(1500), Decimal(500), Decimal(750), Decimal(250), 1),
+        "ISA": (Decimal(750), ZERO, ZERO, ZERO, 1),
+    }
+    total = report.total
+    assert (total.value, total.cost, total.known_value, total.gain_since_bought) == (
+        Decimal(3750),
+        Decimal(1500),
+        Decimal(2250),
+        Decimal(750),
+    )
+    assert total.unknown_cost_count == 2
+    for totals in [*report.groups, total]:
+        assert totals.known_value - totals.cost == totals.gain_since_bought
+
+
 async def test_sales_in_range_only(session, run, make_account, unassigned, gbp, acme) -> None:
     """The pools are replayed from the ledger's first day, so a sale before the range sets
     the average; only the sales in the range are listed, newest first, and nothing after the
@@ -522,7 +574,11 @@ async def test_investments_endpoint(client, session, run, make_account, unassign
     assert Decimal(sale["unknown_share"]) == ZERO
     [group] = body["groups"]
     assert (group["key"], group["name"]) == (str(wallet.id), "Wallet")
-    assert Decimal(body["total"]["value"]) == Decimal(26250)
+    total = body["total"]
+    assert Decimal(total["value"]) == Decimal(total["known_value"]) == Decimal(26250)
+    assert Decimal(total["cost"]) == Decimal("22507.5")
+    assert Decimal(total["gain_since_bought"]) == Decimal("3742.5")
+    assert total["unknown_cost_count"] == 0
 
     defaults = await client.get("/api/v1/finance/investments")
     assert defaults.status_code == 200

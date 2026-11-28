@@ -85,11 +85,17 @@ class InvestmentSale:
 
 @dataclass(frozen=True)
 class InvestmentTotals:
-    """The holdings' figures added up; an unknown one is left out (missing_count)."""
+    """The holdings' figures added up. Value is all of it; cost, known value and since
+    bought are the part of known cost only, so known value less cost is since bought, and
+    unknown_cost_count says how many members hold some quantity of unknown cost. A holding
+    without a value at the end is in none of the value figures, cost or since bought, nor one
+    without a gain in the range in the range's gain (both are in missing_count)."""
 
-    cost: Decimal
-    value: Decimal
-    gain_since_bought: Decimal
+    value: Decimal  # every member's value
+    cost: Decimal  # of the known part
+    known_value: Decimal  # the value of the known part
+    gain_since_bought: Decimal  # known value less cost
+    unknown_cost_count: int  # members with some quantity of unknown cost
     range_gain: Decimal
     range_fees: Decimal
 
@@ -350,11 +356,26 @@ def _sale(sale: Sale, info: _Info) -> InvestmentSale:
 
 
 def _totals(holdings: Iterable[InvestmentHolding]) -> InvestmentTotals:
-    cost = value = since = gain = fees = _ZERO
+    """The members' figures added up: a holding's known part is in cost and since bought
+    when it has a value (since bought is then given), and its known part's value is its cost
+    plus its since bought."""
+    value = cost = since = gain = fees = _ZERO
+    unknown = 0
     for h in holdings:
-        cost += h.cost or _ZERO
         value += h.value or _ZERO
-        since += h.gain_since_bought or _ZERO
+        if h.gain_since_bought is not None:
+            cost += h.cost or _ZERO
+            since += h.gain_since_bought
+        if h.unknown_quantity:
+            unknown += 1
         gain += h.range_gain or _ZERO
         fees += h.range_fees
-    return InvestmentTotals(cost, value, since, gain, fees)
+    return InvestmentTotals(
+        value=value,
+        cost=cost,
+        known_value=cost + since,
+        gain_since_bought=since,
+        unknown_cost_count=unknown,
+        range_gain=gain,
+        range_fees=fees,
+    )

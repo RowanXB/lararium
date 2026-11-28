@@ -4534,6 +4534,11 @@
             "title": "Key",
             "type": "string"
           },
+          "known_value": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Known Value",
+            "type": "string"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -4548,6 +4553,10 @@
             "title": "Range Gain",
             "type": "string"
           },
+          "unknown_cost_count": {
+            "title": "Unknown Cost Count",
+            "type": "integer"
+          },
           "value": {
             "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
             "title": "Value",
@@ -4555,9 +4564,11 @@
           }
         },
         "required": [
-          "cost",
           "value",
+          "cost",
+          "known_value",
           "gain_since_bought",
+          "unknown_cost_count",
           "range_gain",
           "range_fees",
           "key",
@@ -4816,7 +4827,7 @@
         "type": "object"
       },
       "InvestmentTotalsOut": {
-        "description": "The holdings' figures added up; unknown ones are left out (missing_count).",
+        "description": "The holdings' figures added up. Value is all of it; cost, known value and since\nbought are the part of known cost, so known value less cost is since bought. Holdings\nwithout a value or a range gain are left out of those figures (missing_count).",
         "properties": {
           "cost": {
             "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
@@ -4826,6 +4837,11 @@
           "gain_since_bought": {
             "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
             "title": "Gain Since Bought",
+            "type": "string"
+          },
+          "known_value": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Known Value",
             "type": "string"
           },
           "range_fees": {
@@ -4838,6 +4854,10 @@
             "title": "Range Gain",
             "type": "string"
           },
+          "unknown_cost_count": {
+            "title": "Unknown Cost Count",
+            "type": "integer"
+          },
           "value": {
             "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
             "title": "Value",
@@ -4845,9 +4865,11 @@
           }
         },
         "required": [
-          "cost",
           "value",
+          "cost",
+          "known_value",
           "gain_since_bought",
+          "unknown_cost_count",
           "range_gain",
           "range_fees"
         ],
