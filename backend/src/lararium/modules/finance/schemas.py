@@ -451,7 +451,9 @@ class IncomeOut(_Out):
     entries: list[IncomeEntryOut]
     known_categories: list[str]
     gains: list[IncomeGainOut]  # largest first by absolute amount
-    fees: DecimalStr  # the trade fees charged to the gains
+    # Every trade fee charged in the range (of the account, with account_id), positive, a
+    # holding's without a value included; not narrowed by category.
+    fees: DecimalStr
     reconciliation: ReconciliationOut
 
 

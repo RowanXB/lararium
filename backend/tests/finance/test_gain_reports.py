@@ -25,6 +25,7 @@ from lararium.modules.finance.errors import FinanceValidationError
 from lararium.modules.finance.gain_reports import MAX_DAILY_DAYS, holding_gains
 from lararium.modules.finance.gains import Reconciliation
 from lararium.modules.finance.income import IncomeGain, income_report
+from lararium.modules.finance.instruments import create_instrument
 from lararium.modules.finance.ledger import (
     PostingInput,
     TransactionDetails,
@@ -621,6 +622,53 @@ async def test_negative_gain_lowers_income(
     assert (await income_report(session, START, END, category="salary")).gains == []
     other = await make_account(name="Other", balance_mode="transactions")
     assert (await income_report(session, START, END, account_id=other.id)).gains == []
+
+
+async def test_income_fees_include_holdings_left_out(
+    session, run, make_account, unassigned, usd, btc
+) -> None:
+    """The Income page's fees are every trade fee charged in the range, those of a holding
+    left out for want of a value too; the account filter narrows them."""
+    broker = await make_account(name="Broker", subtype="broker", balance_mode="transactions")
+    exchange = await make_account(name="Exchange", subtype="wallet", balance_mode="transactions")
+    unpriced = await run(
+        create_instrument,
+        kind="equity",
+        symbol="NOPR",
+        name="No Price Inc",
+        decimals=4,
+        quote_instrument_id=usd.id,
+        identifiers=[],
+    )
+    await _prices(session, btc, usd, {BEFORE: Decimal(40000), date(2026, 11, 1): Decimal(42000)})
+    for account, security, quantity, unit, fee in (
+        (broker, unpriced, Decimal(10), Decimal(20), Decimal(5)),
+        (exchange, btc, Decimal("0.1"), Decimal(40000), Decimal(3)),
+    ):
+        paid = quantity * unit
+        await _post(
+            run, SETUP, [P(account.id, usd.id, paid + fee), P(unassigned, usd.id, -paid - fee)]
+        )
+        await _post(
+            run,
+            date(2026, 10, 5),
+            [
+                P(account.id, security.id, quantity, cost_per_unit=unit, cost_instrument_id=usd.id),
+                P(account.id, usd.id, -paid),
+                P(account.id, usd.id, -fee, is_fee=True, memo="commission"),
+                P(unassigned, usd.id, fee),
+            ],
+        )
+    in_usd = await report_currency(session, "USD")
+
+    report = await income_report(session, START, END, "month", currency=in_usd)
+    assert report.missing_count == 1  # NOPR, without a price
+    assert [(g.instrument, g.fees) for g in report.gains] == [("BTC", Decimal(3))]
+    assert report.fees == Decimal(8)
+    narrowed = await income_report(
+        session, START, END, "month", account_id=broker.id, currency=in_usd
+    )
+    assert (narrowed.gains, narrowed.fees) == ([], Decimal(5))
 
 
 @pytest.fixture

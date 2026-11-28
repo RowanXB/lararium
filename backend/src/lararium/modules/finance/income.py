@@ -109,7 +109,9 @@ class IncomeReport:
     entries: list[IncomeEntry]  # newest first, then by transaction id
     known_categories: list[str]  # every owner category in use, for the picker
     gains: list[IncomeGain]  # non-zero, largest first by absolute amount
-    fees: Decimal  # the trade fees charged to the gains, positive
+    # Every trade fee charged in the range (of the account, with `account_id`), positive:
+    # a holding's left out of the gains for want of a value too. Not narrowed by category.
+    fees: Decimal
     # The cash-flow report's, of every account in reports whatever `account_id` is.
     reconciliation: Reconciliation
 
@@ -285,6 +287,13 @@ async def income_report(
         entries=shown,
         known_categories=await known_owner_categories(session, "income", excluded),
         gains=listed_gains,
-        fees=sum((g.fees for g in shown_gains), Decimal(0)),
+        fees=sum(
+            (
+                fee
+                for key, fee in gains.fees.items()
+                if account_id is None or key.account_id == account_id
+            ),
+            Decimal(0),
+        ),
         reconciliation=replace(gains.reconciliation, not_spending=not_spending(every)),
     )

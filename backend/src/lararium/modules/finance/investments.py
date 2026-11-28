@@ -224,7 +224,7 @@ async def investments_report(
             quantity = row.quantity if row else _ZERO
             gain = range_gains.get(key)
             range_gain = None if key in left_out else (gain.amount if gain else _ZERO)
-            fees = gain.fees if gain else _ZERO
+            fees = gains.fees.get(key, _ZERO)  # a holding left out has its fees too
             if not quantity and not range_gain and not fees and key not in left_out:
                 continue
             value = _ZERO if row is None else None if row.value is None else _round(row.value)

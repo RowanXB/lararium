@@ -71,6 +71,10 @@ class Gains:
     reconciliation: Reconciliation
     # The holdings left out of a period (its first day) for lack of a price or an FX rate.
     missing: frozenset[tuple[HoldingKey, date]]
+    # Each holding's trade fees charged over the range, positive, the periods left out
+    # included (an account in snapshots mode has none, as it has no gain): a report's fees
+    # are every trade fee, whether its holding's gain is known.
+    fees: dict[HoldingKey, Decimal]
 
     @property
     def missing_count(self) -> int:  # holding-periods left out
@@ -324,6 +328,7 @@ def _compute(events: Events, periods: Sequence[tuple[date, date]]) -> Gains:
 
     gains: list[HoldingGain] = []
     missing: set[tuple[HoldingKey, int]] = set()
+    charged: dict[HoldingKey, Decimal] = defaultdict(Decimal)  # each holding's trade fees
     unexplained = _ZERO
     for period, (start, end) in enumerate(periods):
         before = _boundaries(events, start - timedelta(days=1))
@@ -336,12 +341,14 @@ def _compute(events: Events, periods: Sequence[tuple[date, date]]) -> Gains:
             if held is None and first is None and last is None:
                 continue
             held = held or _Period()
+            info = events.holdings.get(key)
+            mode = info.balance_mode if info else (last or first or _NO_BOUNDARY).balance_mode
+            if held.fees and mode != "snapshots":  # a snapshots account has no gain
+                charged[key] += _round(held.fees)
             opening, closing = _value(first), _value(last)
             if held.missing or opening is None or closing is None:
                 missing.add((key, period))
                 continue
-            info = events.holdings.get(key)
-            mode = info.balance_mode if info else (last or first or _NO_BOUNDARY).balance_mode
             change = closing - opening - held.value - held.fees
             if mode == "snapshots":
                 unexplained += change + held.drift
@@ -380,6 +387,7 @@ def _compute(events: Events, periods: Sequence[tuple[date, date]]) -> Gains:
             not_spending=_round(_ZERO),
         ),
         missing=frozenset((key, periods[period][0]) for key, period in missing),
+        fees=dict(charged),
     )
 
 
