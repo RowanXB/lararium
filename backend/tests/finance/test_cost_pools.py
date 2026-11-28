@@ -387,6 +387,87 @@ def test_merger_moves_cost():
     assert pools[key(BROKER, NEWCO)] == Pool(Decimal(40), ZERO, Decimal(1500))
 
 
+def test_coin_spent_on_non_trade_fee():
+    """A wallet transfer whose network fee is paid in the coin: no trade, so the fee takes
+    average cost out of the pool and lists no sale."""
+    prices = Prices(GBP, {BTC: Decimal(1200)})
+    bought = txn(
+        DAY, P(WALLET, BTC, 1, unit=1000, unit_in=GBP), P(WALLET, GBP, -1000), prices=prices
+    )
+    sent = txn(
+        LATER,
+        P(WALLET, BTC, "-0.4"),
+        P(WALLET_B, BTC, "0.4"),
+        P(WALLET, BTC, "-0.01", fee=True),
+        P(UNASSIGNED, BTC, "0.01", mirror=True),
+        prices=prices,
+    )
+
+    pools, sales = replay([bought, sent], GBP)
+
+    assert sales == []
+    assert pools[key(WALLET, BTC)] == Pool(Decimal("0.59"), ZERO, Decimal(590))
+    assert pools[key(WALLET_B, BTC)] == Pool(Decimal("0.4"), ZERO, Decimal(400))
+
+
+def _fill(day: date, *postings: P, prices: Prices, fill: str) -> Txn:
+    """A Trading 212 corporate-action fill: one instrument, never merged with another."""
+    return txn(day, *postings, prices=prices, corporate_action=f"trading212:{fill}")
+
+
+def test_trading212_acquisition_fills():
+    """Trading 212 posts an acquisition's old and new shares as separate fills, which nothing
+    links: the old fill's cost leaves the emptied pool (a sale if cash comes with it), and the
+    new shares arrive of unknown cost."""
+    prices = Prices(GBP, {USD: Decimal("0.8"), ACME: Decimal(24), NEWCO: Decimal(45)})
+    second = LATER + timedelta(days=1)
+    new_shares = _fill(
+        second, P(BROKER, NEWCO, 40), P(UNASSIGNED, NEWCO, -40), prices=prices, fill="new"
+    )
+
+    # STOCK_ACQUISITION: the old shares leave alone.
+    old = _fill(LATER, P(BROKER, ACME, -100), P(UNASSIGNED, ACME, 100), prices=prices, fill="a")
+    pools, sales = replay([buy(DAY, 100, 20, prices), old, new_shares], GBP)
+
+    assert sales == []
+    assert pools[key(BROKER, ACME)] == Pool(ZERO, ZERO, ZERO)
+    assert pools[key(BROKER, NEWCO)] == Pool(Decimal(40), Decimal(40), ZERO)
+
+    # CASH_AND_STOCK_ACQUISITION: the cash comes on the old fill, which is then a sale.
+    old_with_cash = _fill(
+        LATER,
+        P(BROKER, ACME, -100),
+        P(UNASSIGNED, ACME, 100),
+        P(BROKER, USD, 750),
+        P(UNASSIGNED, USD, -750),
+        prices=prices,
+        fill="b",
+    )
+    pools, sales = replay([buy(DAY, 100, 20, prices), old_with_cash, new_shares], GBP)
+
+    assert [(s.key, s.quantity, s.proceeds, s.cost, s.realised) for s in sales] == [
+        (key(BROKER, ACME), 100, 600, 2000, -1400)
+    ]
+    assert pools[key(BROKER, ACME)] == Pool(ZERO, ZERO, ZERO)
+    assert pools[key(BROKER, NEWCO)] == Pool(Decimal(40), Decimal(40), ZERO)
+
+    # The cash on the new fill instead: nothing departs to give a cost, so it is unknown.
+    new_with_cash = _fill(
+        second,
+        P(BROKER, NEWCO, 40),
+        P(UNASSIGNED, NEWCO, -40),
+        P(BROKER, USD, 750),
+        P(UNASSIGNED, USD, -750),
+        prices=prices,
+        fill="c",
+    )
+    pools, sales = replay([buy(DAY, 100, 20, prices), old, new_with_cash], GBP)
+
+    assert sales == []
+    assert pools[key(BROKER, ACME)] == Pool(ZERO, ZERO, ZERO)
+    assert pools[key(BROKER, NEWCO)] == Pool(Decimal(40), Decimal(40), ZERO)
+
+
 @st.composite
 def histories(draw: st.DrawFn) -> list[Txn]:
     """A broker's ACME and a wallet's BTC: buys, sales and departures never past what is
@@ -401,7 +482,11 @@ def histories(draw: st.DrawFn) -> list[Txn]:
         q = draw(shares)
         fraction = draw(st.decimals(min_value=Decimal("0.01"), max_value=Decimal(1), places=2))
         part = held[account] * fraction
-        event = draw(st.sampled_from(["buy", "sell", "open", "reward", "out", "split", "move"]))
+        event = draw(
+            st.sampled_from(
+                ["buy", "sell", "open", "reward", "out", "split", "vanish", "issue", "move"]
+            )
+        )
         if event == "buy":
             unit = draw(money)
             txns.append(
@@ -453,6 +538,31 @@ def histories(draw: st.DrawFn) -> list[Txn]:
                 )
             )
             held[account] += change
+        elif event == "vanish" and held[account]:
+            # A corporate action on one instrument taking the pool to zero (the old shares of
+            # a Trading 212 acquisition), or putting shares into an empty pool (its new ones).
+            change = -held[account]
+            txns.append(
+                txn(
+                    day,
+                    P(account, coin, change),
+                    P(UNASSIGNED, coin, -change),
+                    prices=prices,
+                    corporate_action=f"trading212:{n}",
+                )
+            )
+            held[account] = Decimal(0)
+        elif event == "issue" and not held[account]:
+            txns.append(
+                txn(
+                    day,
+                    P(account, coin, q),
+                    P(UNASSIGNED, coin, -q),
+                    prices=prices,
+                    corporate_action=f"trading212:{n}",
+                )
+            )
+            held[account] = q
         elif event == "move" and account != BROKER and part:
             other = WALLET_B if account == WALLET else WALLET
             txns.append(txn(day, P(account, BTC, -part), P(other, BTC, part), prices=prices))

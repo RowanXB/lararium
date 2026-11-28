@@ -19,9 +19,11 @@ The events are the design's table, row by row:
   transaction: In transit stands between the two days of a paired transfer) moves the
   departing average cost with the quantity, and its unknown quantity in proportion;
 - a reward (an income-kind transaction) adds its quantity at its income value;
-- a corporate action on one instrument (a split) changes the quantity, not the cost; across
-  instruments, what departs gives its cost to the arriving securities in proportion to their
-  value, and the share that arrives as money is a sale of what departed;
+- a corporate action on one instrument (a split) changes the quantity, not the cost, but one
+  that empties a pool lets its cost leave and shares put into an empty pool are of unknown
+  cost (a Trading 212 acquisition's fills are separate transactions); across instruments,
+  what departs gives its cost to the arriving securities in proportion to their value, and
+  the share that arrives as money is a sale of what departed;
 - an opening balance or another arrival in kind adds quantity of unknown cost; a departure in
   kind or a coin spent on a non-trade fee takes average cost and realises nothing;
 - a sale past zero opens a short at its proceeds per unit (net of its fee share), a buy back
@@ -376,7 +378,10 @@ class _Replay:
 
     def _split(self, txn: Txn) -> None:
         """A corporate action on one instrument: each pool's quantity changes by its legs,
-        its unknown part in proportion, and its cost does not."""
+        its unknown part in proportion, and its cost does not. One that empties a pool lets
+        its cost leave, as a departure in kind does, and shares put into an empty pool are of
+        unknown cost: nothing links a Trading 212 acquisition's fills (each is its own
+        transaction), so the old shares' cost cannot follow them to the new."""
         changes: defaultdict[HoldingKey, Decimal] = defaultdict(Decimal)
         for leg in txn.legs:
             if _pooled(leg) and not leg.is_fee:
@@ -384,8 +389,12 @@ class _Replay:
         for key, change in changes.items():
             pool = self.pools[key]
             after = pool.quantity + change
-            if pool.quantity:
+            if not after:
+                pool.unknown = pool.cost = _ZERO
+            elif pool.quantity:
                 pool.unknown = _proportion(pool.unknown, after, pool.quantity)
+            else:
+                pool.unknown = after
             pool.quantity = after
 
     def _action(self, txn: Txn, swap: list[Leg], values: dict[int, Decimal | None]) -> None:
@@ -404,9 +413,9 @@ class _Replay:
         departed = _total(values[leg.position] for leg in departing)
         departed = None if departed is None else -departed
         if not departing:
-            # Nothing departs to take a cost from: the securities arrive at none.
+            # Nothing departs to take a cost from: the securities arrive of unknown cost.
             for leg in securities:
-                self._arrive(_key(leg), _Piece(leg.quantity, _ZERO, _ZERO))
+                self._arrive(_key(leg), _Piece(leg.quantity, leg.quantity, _ZERO))
             return
         if arrived is None or departed is None or arrived == 0:
             # What arrives cannot be weighed: its cost is unknown, and so is the money's share.
