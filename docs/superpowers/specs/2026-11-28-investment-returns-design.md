@@ -1,7 +1,7 @@
 # Design: investment returns, FX gains and a currency switch
 
 - Date: 2026-11-28
-- Status: proposed
+- Status: approved (owner, 2026-11-28)
 - Builds on: `main` at `ebe562f`; the cash-flow report (`backend/src/lararium/modules/finance/cashflow.py`), the Income page (`income.py`, income-categories design `2026-11-27-income-categories-design.md`), valuation (`valuation.py`, migration `0006`)
 
 ## 1. Intent
