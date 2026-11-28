@@ -395,22 +395,27 @@ async def _build(session, run, make_account, unassigned, opening, gbp, usd, btc,
     return [hidden.id]
 
 
+@pytest.mark.parametrize("code", [None, "USD"])  # the setting's (GBP), or one asked for
 @settings(max_examples=25)
 @given(scenario=ledgers())
 async def test_identity_with_net_worth(
-    session, run, make_account, unassigned, opening, gbp, usd, btc, scenario
+    session, run, make_account, unassigned, opening, gbp, usd, btc, code, scenario
 ) -> None:
     """Net worth's change is income less spending (with the gains) and the reconciliation's
-    parts, exactly at the reports' scale, whatever the bucket."""
+    parts, exactly at the reports' scale, whatever the bucket, in the setting's currency or
+    another."""
     async with isolated_example(session):
         excluded = await _build(
             session, run, make_account, unassigned, opening, gbp, usd, btc, scenario
         )
-        change = await _net_worth(session, END, excluded, gbp.id) - await _net_worth(
-            session, BEFORE, excluded, gbp.id
+        currency = await report_currency(session, code)
+        assert currency.code == (code or "GBP")
+        asked = None if code is None else currency
+        change = await _net_worth(session, END, excluded, currency.id) - await _net_worth(
+            session, BEFORE, excluded, currency.id
         )
         for bucket in BUCKETS:
-            flow = await cash_flow(session, START, END, bucket, excluded)
+            flow = await cash_flow(session, START, END, bucket, excluded, currency=asked)
             assert flow.missing_count == 0
             assert flow.reconciliation.not_spending > 0
             assert change == _explained(flow), bucket
