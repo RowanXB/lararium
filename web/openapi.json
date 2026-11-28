@@ -7873,7 +7873,7 @@
     },
     "/api/v1/finance/cash-flow": {
       "get": {
-        "description": "Income and spending by period, category and payee in the currency (an ISO 4217 code;\nthe reporting currency by default), without the accounts left out of reports; defaults\nto the 365 days up to and including today. Income includes the holdings' gains, and the\nreconciliation gives what else explains net worth's change.",
+        "description": "Income and spending by period, category and payee in the currency (an ISO 4217 code;\nthe reporting currency by default), without the accounts left out of reports; defaults\nto the 365 days up to and including today. Income includes the holdings' gains, and the\nreconciliation gives what else explains net worth's change. A day bucket covers at most\n366 days.",
         "operationId": "get_cash_flow",
         "parameters": [
           {
@@ -8467,7 +8467,7 @@
     },
     "/api/v1/finance/income": {
       "get": {
-        "description": "What came in by period, category and entry in the currency (an ISO 4217 code; the\nreporting currency by default), without the accounts left out of reports; defaults to\nthe 365 days up to and including today. The total includes the holdings' gains, listed\napart from the entries. `category` narrows the entries and gains only (\"uncategorised\"\nfor none, \"investment\" or \"fx\" for the gains).",
+        "description": "What came in by period, category and entry in the currency (an ISO 4217 code; the\nreporting currency by default), without the accounts left out of reports; defaults to\nthe 365 days up to and including today. The total includes the holdings' gains, listed\napart from the entries. `category` narrows the entries and gains only (\"uncategorised\"\nfor none, \"investment\" or \"fx\" for the gains). A day bucket covers at most 366 days.",
         "operationId": "get_income",
         "parameters": [
           {

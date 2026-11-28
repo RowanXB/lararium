@@ -13,7 +13,7 @@ import httpx
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from sqlalchemy import insert, text
+from sqlalchemy import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from lararium.api.app import create_app
@@ -21,7 +21,8 @@ from lararium.config import Settings
 from lararium.modules.finance import models
 from lararium.modules.finance.accounts import close_account
 from lararium.modules.finance.cashflow import CashFlow, cash_flow
-from lararium.modules.finance.gain_reports import holding_gains
+from lararium.modules.finance.errors import FinanceValidationError
+from lararium.modules.finance.gain_reports import MAX_DAILY_DAYS, holding_gains
 from lararium.modules.finance.gains import Reconciliation
 from lararium.modules.finance.income import IncomeGain, income_report
 from lararium.modules.finance.ledger import (
@@ -33,7 +34,10 @@ from lararium.modules.finance.ledger import (
 from lararium.modules.finance.report_currency import report_currency
 from lararium.modules.finance.snapshots import record_snapshot
 from lararium.modules.finance.system_accounts import get_or_create_system_account
-from lararium.modules.finance.valuation import holdings_on_days, net_worth_series
+from lararium.modules.finance.valuation import (
+    MAX_SERIES_DAYS,
+    holdings_on_days,
+)
 
 from ..api.overrides import use_session
 from .importing.staging_helpers import isolated_example
@@ -397,16 +401,19 @@ async def test_income_page_agrees_with_overview(
 
 
 async def test_closed_account_no_gain(session, run, make_account, unassigned, gbp, usd) -> None:
-    """An account emptied and closed mid-range is dropped from net worth after it closes:
-    that is no loss, and a rate moving afterwards is no gain (Review Focus 1)."""
+    """An account emptied and closed mid-range has its fx gain up to the close, and none
+    after it: dropped from net worth once closed is no loss, and a rate moving afterwards
+    is no gain (Review Focus 1)."""
     bank = await make_account(name="Bank", balance_mode="transactions")
     old = await make_account(name="Old dollars", balance_mode="transactions")
+    moved = date(2026, 10, 5)  # the rate moves inside the range, before the close
     await _rates(
         session,
         usd,
         gbp,
         {
             SETUP: Decimal("0.8"),
+            moved: Decimal("0.85"),
             date(2026, 10, 20): Decimal("0.9"),
             date(2026, 11, 3): Decimal("0.7"),
         },
@@ -421,21 +428,27 @@ async def test_closed_account_no_gain(session, run, make_account, unassigned, gb
                 old.id,
                 usd.id,
                 Decimal(-100),
-                price_per_unit=Decimal("0.8"),
+                price_per_unit=Decimal("0.85"),
                 price_instrument_id=gbp.id,
             ),
-            P(bank.id, gbp.id, Decimal(80)),
+            P(bank.id, gbp.id, Decimal(85)),
         ],
     )
     await run(close_account, old.id, emptied)
 
-    for bucket in (None, *BUCKETS):
+    # 100 dollars from 0.80 to 0.85 before the close: 5 GBP, in the period holding 5 Oct.
+    for bucket, period in ((None, START), ("day", moved), ("week", moved), ("month", START)):
         gains = await holding_gains(session, START, END, bucket, (), currency_id=gbp.id)
-        assert gains.gains == []
+        assert [
+            (g.key.account_id, g.key.instrument_id, g.period, g.category, g.amount)
+            for g in gains.gains
+        ] == [(old.id, usd.id, period, "fx", Decimal(5))], bucket
         assert gains.missing_count == 0
         assert gains.reconciliation == Reconciliation(ZERO, ZERO, ZERO, ZERO)
     flow = await cash_flow(session, START, END, "day")
-    assert (flow.income, flow.spending, flow.missing_count) == (0, 0, 0)
+    assert (flow.income, flow.spending, flow.missing_count) == (Decimal(5), 0, 0)
+    assert [p.start for p in flow.periods if p.income] == [moved]
+    assert flow.reconciliation == Reconciliation(ZERO, ZERO, ZERO, ZERO)
 
 
 async def test_missing_fx_in_chosen_currency(
@@ -627,7 +640,43 @@ async def test_income_gains_shape(client, session, run, make_account, unassigned
     assert (Decimal(flow["income"]), Decimal(flow["spending"])) == (Decimal(195), ZERO)
 
 
-# Ten years of daily buckets over a ledger of 3,000 trades (spec §5): run with
+async def test_daily_buckets_cover_at_most_a_year(
+    client, session, run, make_account, unassigned, gbp
+) -> None:
+    """A day bucket over more than MAX_DAILY_DAYS is refused (a 422), in every report with
+    gains; a year of days, and weeks or months over ten years, are answered."""
+    bank = await make_account(name="Bank", balance_mode="transactions")
+    await _post(run, SETUP, [P(bank.id, gbp.id, Decimal(70)), P(unassigned, gbp.id, Decimal(-70))])
+    year_end = START + timedelta(days=MAX_DAILY_DAYS - 1)
+    too_long = year_end + timedelta(days=1)
+
+    for path in ("cash-flow", "income"):
+        url = f"/api/v1/finance/{path}"
+        refused = await client.get(
+            url, params={"start": START.isoformat(), "end": too_long.isoformat(), "bucket": "day"}
+        )
+        assert refused.status_code == 422, path
+        assert refused.json()["detail"]["error"] == "invalid_input"
+        assert "week or month" in refused.json()["detail"]["message"]
+        year = {"start": START.isoformat(), "end": year_end.isoformat(), "bucket": "day"}
+        assert (await client.get(url, params=year)).status_code == 200, path
+    with pytest.raises(FinanceValidationError):
+        await cash_flow(session, START, too_long, "day")
+    with pytest.raises(FinanceValidationError):
+        await income_report(session, START, too_long, "day")
+    # The Spending page has no gains, so no such bound.
+    spending = {"start": START.isoformat(), "end": too_long.isoformat(), "bucket": "day"}
+    assert (await client.get("/api/v1/finance/spending", params=spending)).status_code == 200
+
+    ten_years = START + timedelta(days=MAX_SERIES_DAYS - 1)
+    for bucket in ("week", "month"):
+        flow = await cash_flow(session, START, ten_years, bucket)
+        assert flow.missing_count == 0
+        report = await income_report(session, START, ten_years, bucket)
+        assert report.total == flow.income
+
+
+# Ten years of weekly buckets over a ledger of 3,000 trades (spec §5): run with
 # `pytest -m slow --durations=5 tests/finance/test_gain_reports.py`; CI skips it.
 SLOW_END = date(2026, 11, 28)
 SLOW_START = SLOW_END - timedelta(days=3652)
@@ -670,19 +719,16 @@ async def ten_years(session, run, make_account, unassigned, gbp, usd, btc) -> No
 
 
 @pytest.mark.slow
-async def test_slow_daily_buckets_over_ten_years(session, ten_years) -> None:
-    """Prints how long the cash-flow report takes beside the net-worth series, which values
-    every day of the range as a daily bucket's gains do. Without a statement timeout, so
-    each finishes however long it takes."""
-    await session.execute(text("set local statement_timeout = 0"))
+async def test_slow_weekly_buckets_over_ten_years(session, ten_years) -> None:
+    """Prints how long the reports with gains take by week and by month over ten years,
+    under the app's statement timeout. A day bucket covers at most MAX_DAILY_DAYS."""
     timed = {
-        "net worth, daily": lambda: net_worth_series(session, SLOW_START, SLOW_END),
+        "cash flow, weekly": lambda: cash_flow(session, SLOW_START, SLOW_END, "week"),
+        "income, weekly": lambda: income_report(session, SLOW_START, SLOW_END, "week"),
         "cash flow, monthly": lambda: cash_flow(session, SLOW_START, SLOW_END, "month"),
-        "cash flow, daily": lambda: cash_flow(session, SLOW_START, SLOW_END, "day"),
     }
     for label, call in timed.items():
         started = time.perf_counter()
         result = await call()
         print(f"{label} over 3653 days: {time.perf_counter() - started:.2f} s")
-        if isinstance(result, CashFlow):
-            assert result.missing_count == 0
+        assert result.missing_count == 0

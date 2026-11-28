@@ -461,7 +461,8 @@ export const recordSnapshot = <ThrowOnError extends boolean = false>(options: Op
  * Income and spending by period, category and payee in the currency (an ISO 4217 code;
  * the reporting currency by default), without the accounts left out of reports; defaults
  * to the 365 days up to and including today. Income includes the holdings' gains, and the
- * reconciliation gives what else explains net worth's change.
+ * reconciliation gives what else explains net worth's change. A day bucket covers at most
+ * 366 days.
  */
 export const getCashFlow = <ThrowOnError extends boolean = false>(options?: Options<GetCashFlowData, ThrowOnError>): RequestResult<GetCashFlowResponses, GetCashFlowErrors, ThrowOnError> => (options?.client ?? client).get<GetCashFlowResponses, GetCashFlowErrors, ThrowOnError>({ url: '/api/v1/finance/cash-flow', ...options });
 
@@ -569,7 +570,7 @@ export const rollbackImport = <ThrowOnError extends boolean = false>(options: Op
  * reporting currency by default), without the accounts left out of reports; defaults to
  * the 365 days up to and including today. The total includes the holdings' gains, listed
  * apart from the entries. `category` narrows the entries and gains only ("uncategorised"
- * for none, "investment" or "fx" for the gains).
+ * for none, "investment" or "fx" for the gains). A day bucket covers at most 366 days.
  */
 export const getIncome = <ThrowOnError extends boolean = false>(options?: Options<GetIncomeData, ThrowOnError>): RequestResult<GetIncomeResponses, GetIncomeErrors, ThrowOnError> => (options?.client ?? client).get<GetIncomeResponses, GetIncomeErrors, ThrowOnError>({ url: '/api/v1/finance/income', ...options });
 

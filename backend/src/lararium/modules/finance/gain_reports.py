@@ -11,10 +11,15 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from lararium.modules.finance.errors import FinanceValidationError
 from lararium.modules.finance.gains import Gains, compute_gains
 from lararium.modules.finance.holding_events import load_events
 from lararium.modules.finance.report_periods import Bucket, periods_of
 from lararium.modules.finance.valuation import require_series_range
+
+# A day bucket values every holding at the end of every day of the range, one valuation per
+# day; over years that passes the statement timeout. The pages ask for days up to 45 only.
+MAX_DAILY_DAYS = 366
 
 
 def gain_periods(start: date, end: date, bucket: Bucket | None) -> list[tuple[date, date]]:
@@ -38,8 +43,14 @@ async def holding_gains(
 ) -> Gains:
     """Each holding's gain in each period of the range, start to end both included, valued
     in the currency, and the reconciliation over the range. A gain's `period` is its
-    period's first day within the range (`period_start` of it is the report's period)."""
+    period's first day within the range (`period_start` of it is the report's period). A
+    day bucket covers at most MAX_DAILY_DAYS days (FinanceValidationError past that), so
+    the cash-flow and income reports, which call this, refuse it too."""
     require_series_range(start, end)
+    if bucket == "day" and (end - start).days + 1 > MAX_DAILY_DAYS:
+        raise FinanceValidationError(
+            f"a daily breakdown covers at most {MAX_DAILY_DAYS} days; use week or month"
+        )
     periods = gain_periods(start, end, bucket)
     boundary_days = sorted(
         {day for first, last in periods for day in (first - timedelta(days=1), last)}

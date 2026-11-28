@@ -571,7 +571,8 @@ async def get_cash_flow(
     """Income and spending by period, category and payee in the currency (an ISO 4217 code;
     the reporting currency by default), without the accounts left out of reports; defaults
     to the 365 days up to and including today. Income includes the holdings' gains, and the
-    reconciliation gives what else explains net worth's change."""
+    reconciliation gives what else explains net worth's change. A day bucket covers at most
+    366 days."""
     report = await report_currency(session, currency)
     start, end = await _year_to(session, start, end)
     excluded = await accounts.excluded_account_ids(session)
@@ -594,7 +595,7 @@ async def get_income(
     reporting currency by default), without the accounts left out of reports; defaults to
     the 365 days up to and including today. The total includes the holdings' gains, listed
     apart from the entries. `category` narrows the entries and gains only ("uncategorised"
-    for none, "investment" or "fx" for the gains)."""
+    for none, "investment" or "fx" for the gains). A day bucket covers at most 366 days."""
     report = await report_currency(session, currency)
     start, end = await _year_to(session, start, end)
     excluded = await accounts.excluded_account_ids(session)
