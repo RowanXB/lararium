@@ -1,0 +1,522 @@
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+from zoneinfo import ZoneInfo
+
+import pytest
+from sqlalchemy import insert, text
+
+from lararium.modules.finance import models
+from lararium.modules.finance.holding_events import (
+    Boundary,
+    HoldingInfo,
+    HoldingKey,
+    Leg,
+    load_events,
+)
+from lararium.modules.finance.instruments import create_instrument, set_hidden
+from lararium.modules.finance.ledger import (
+    PostingInput,
+    TransactionInput,
+    post_transaction,
+    void_transaction,
+)
+from lararium.modules.finance.pricing import record_fx_rate, record_price
+from lararium.modules.finance.snapshots import record_snapshot
+from lararium.modules.finance.system_accounts import get_or_create_system_account
+from lararium.modules.finance.valuation import holdings_on_days
+
+from .trading212.test_normalize import META as T212_META
+from .trading212.test_normalize import SUMMARY as T212_SUMMARY
+from .trading212.test_normalize import Ledger as T212Ledger
+from .trading212.test_normalize import _connection as t212_connection
+from .trading212.test_normalize import _fill as t212_fill
+
+LON = ZoneInfo("Europe/London")
+FIRST, LAST = date(2026, 11, 1), date(2026, 11, 30)
+
+
+def at(day: date, hour: int = 12) -> datetime:
+    return datetime(day.year, day.month, day.day, hour, tzinfo=LON)
+
+
+@pytest.fixture
+async def unassigned(run):
+    return await run(get_or_create_system_account, "unassigned")
+
+
+@pytest.fixture
+async def stock(run, usd):
+    return await run(
+        create_instrument,
+        kind="equity",
+        symbol="ACME",
+        name="Acme",
+        decimals=4,
+        quote_instrument_id=usd.id,
+        identifiers=[],
+    )
+
+
+@pytest.fixture
+async def broker(make_account):
+    return await make_account(name="Broker", subtype="broker", balance_mode="transactions")
+
+
+async def _post(run, day: date, postings: list[PostingInput], **more):
+    return await run(
+        post_transaction,
+        TransactionInput(
+            occurred_at=at(day, more.pop("hour", 12)), description="t", postings=postings
+        ),
+    )
+
+
+async def _market(run, stock, usd, gbp, day: date) -> None:
+    await run(
+        record_price,
+        instrument_id=stock.id,
+        quote_instrument_id=usd.id,
+        price=Decimal("110"),
+        as_of_date=day,
+    )
+    await run(
+        record_fx_rate,
+        base_instrument_id=usd.id,
+        quote_instrument_id=gbp.id,
+        rate=Decimal("0.8"),
+        as_of_date=day,
+    )
+
+
+async def test_trade_legs_and_market(session, run, broker, unassigned, stock, usd, gbp) -> None:
+    """A buy as a broker posts it: the security at its cost, the cash, the commission and its
+    mirror on Unassigned, each valued on the day in the report currency."""
+    day = date(2026, 11, 2)
+    await _market(run, stock, usd, gbp, day)
+    buy = await _post(
+        run,
+        day,
+        [
+            PostingInput(
+                broker.id,
+                stock.id,
+                Decimal("10"),
+                cost_per_unit=Decimal("100"),
+                cost_instrument_id=usd.id,
+            ),
+            PostingInput(broker.id, usd.id, Decimal("-1000")),
+            PostingInput(broker.id, usd.id, Decimal("-1"), is_fee=True, memo="commission"),
+            PostingInput(unassigned, usd.id, Decimal("1")),
+        ],
+    )
+
+    events = await load_events(session, FIRST, LAST, [], (), currency_id=gbp.id)
+
+    assert events.report_currency_id == gbp.id
+    [txn] = events.txns
+    assert (txn.id, txn.day, txn.occurred_at, txn.corporate_action) == (
+        buy.id,
+        day,
+        at(day),
+        None,
+    )
+    assert (txn.income_kind, txn.include_in_spending) == (None, None)
+    rate = Decimal("0.8")
+    assert txn.legs == (
+        Leg(0, broker.id, "holding", stock.id, False, Decimal("10"), Decimal("100"), usd.id,
+            True, False, Decimal("110") * rate, rate),
+        Leg(1, broker.id, "holding", usd.id, True, Decimal("-1000"), None, None, False, False,
+            rate, None),
+        Leg(2, broker.id, "holding", usd.id, True, Decimal("-1"), None, None, False, True,
+            rate, None),
+        Leg(3, unassigned, "outside", usd.id, True, Decimal("1"), None, None, False, False,
+            rate, None),
+    )  # fmt: skip
+    assert events.holdings == {
+        HoldingKey(broker.id, stock.id): HoldingInfo("Broker", "ACME", "equity", "transactions"),
+        HoldingKey(broker.id, usd.id): HoldingInfo("Broker", "USD", "fiat", "transactions"),
+    }
+
+
+async def test_price_per_unit_is_the_unit(
+    session, run, broker, unassigned, stock, usd, gbp
+) -> None:
+    day = date(2026, 11, 3)
+    await _post(
+        run,
+        day,
+        [
+            PostingInput(
+                broker.id,
+                stock.id,
+                Decimal("-2"),
+                price_per_unit=Decimal("120"),
+                price_instrument_id=usd.id,
+            ),
+            PostingInput(broker.id, usd.id, Decimal("240")),
+        ],
+    )
+
+    [txn] = (await load_events(session, FIRST, LAST, [], (), currency_id=gbp.id)).txns
+
+    sale = txn.legs[0]
+    assert (sale.unit, sale.unit_instrument_id, sale.unit_is_cost) == (
+        Decimal("120"),
+        usd.id,
+        False,
+    )
+    # No price or rate on the day: no market value.
+    assert (sale.market, sale.unit_market) == (None, None)
+
+
+async def test_sides(session, run, make_account, broker, unassigned, gbp) -> None:
+    opening = await run(get_or_create_system_account, "opening_balances")
+    in_transit = await run(get_or_create_system_account, "in_transit")
+    savings = await make_account(name="Savings ISA", subtype="broker", balance_mode="snapshots")
+    pension = await make_account(name="Pension", balance_mode="transactions")
+    card = await make_account(
+        name="Card", ledger_type="liability", subtype="bank", balance_mode="hybrid"
+    )
+    day = date(2026, 11, 4)
+    sides = [
+        (broker.id, "holding"),
+        (card.id, "holding"),
+        (savings.id, "snapshots"),
+        (pension.id, "hidden"),
+        (in_transit, "holding"),
+        (opening, "opening"),
+        (unassigned, "outside"),
+    ]
+    quantities = ["10", "-2", "3", "4", "5", "-15", "-5"]
+    await _post(
+        run,
+        day,
+        [
+            PostingInput(account, gbp.id, Decimal(q))
+            for (account, _), q in zip(sides, quantities, strict=True)
+        ],
+    )
+
+    events = await load_events(session, FIRST, LAST, [], [pension.id], currency_id=gbp.id)
+
+    [txn] = events.txns
+    assert [(leg.account_id, leg.side) for leg in txn.legs] == sides
+    assert set(events.holdings) == {
+        HoldingKey(account, gbp.id) for account in (broker.id, card.id, savings.id, in_transit)
+    }
+    assert events.holdings[HoldingKey(savings.id, gbp.id)].balance_mode == "snapshots"
+
+
+async def test_in_transit_of_a_hidden_transfer_is_hidden(
+    session, run, make_account, broker, gbp
+) -> None:
+    """valuation leaves out what In transit holds for a transfer to or from a hidden account,
+    so its postings there are on the hidden side."""
+    in_transit = await run(get_or_create_system_account, "in_transit")
+    pension = await make_account(name="Pension", balance_mode="transactions")
+    day = date(2026, 11, 5)
+    sent = await _post(
+        run,
+        day,
+        [
+            PostingInput(broker.id, gbp.id, Decimal("-100")),
+            PostingInput(in_transit, gbp.id, Decimal("100")),
+        ],
+    )
+    arrived = await _post(
+        run,
+        day,
+        [
+            PostingInput(pension.id, gbp.id, Decimal("100")),
+            PostingInput(in_transit, gbp.id, Decimal("-100")),
+        ],
+        hour=13,
+    )
+    await session.execute(
+        insert(models.Transfer).values(
+            from_account_id=broker.id,
+            to_account_id=pension.id,
+            instrument_id=gbp.id,
+            amount=Decimal("100"),
+            status="matched",
+            out_transaction_id=sent.id,
+            in_transaction_id=arrived.id,
+            opened_at=at(day),
+        )
+    )
+
+    hidden = await load_events(session, FIRST, LAST, [], [pension.id], currency_id=gbp.id)
+    # The arrival is wholly on the hidden side, so it is no Txn.
+    [txn] = hidden.txns
+    assert [(leg.account_id, leg.side) for leg in txn.legs] == [
+        (broker.id, "holding"),
+        (in_transit, "hidden"),
+    ]
+
+    shown = await load_events(session, FIRST, LAST, [], (), currency_id=gbp.id)
+    assert [[leg.side for leg in t.legs] for t in shown.txns] == [
+        ["holding", "holding"],
+        ["holding", "holding"],
+    ]
+
+
+async def test_hidden_instrument_left_out(session, run, make_account, unassigned, gbp) -> None:
+    wallet = await make_account(name="Wallet", subtype="wallet", balance_mode="transactions")
+    spam = await run(
+        create_instrument,
+        kind="crypto",
+        symbol="SPAM",
+        name="Spam",
+        decimals=0,
+        quote_instrument_id=None,
+        identifiers=[],
+    )
+    await run(set_hidden, spam.id, True)
+    day = date(2026, 11, 6)
+    await _post(
+        run,
+        day,
+        [
+            PostingInput(wallet.id, spam.id, Decimal("5")),
+            PostingInput(unassigned, spam.id, Decimal("-5")),
+        ],
+    )
+    mixed = await _post(
+        run,
+        day,
+        [
+            PostingInput(wallet.id, gbp.id, Decimal("1")),
+            PostingInput(wallet.id, spam.id, Decimal("5")),
+            PostingInput(unassigned, gbp.id, Decimal("-1")),
+            PostingInput(unassigned, spam.id, Decimal("-5")),
+        ],
+        hour=13,
+    )
+
+    events = await load_events(session, FIRST, LAST, [], (), currency_id=gbp.id)
+
+    [txn] = events.txns
+    assert txn.id == mixed.id
+    assert [leg.position for leg in txn.legs] == [0, 2]
+
+
+async def _corporate_action(session, run, day, hour, broker, postings, ibkr_id, action_id):
+    row = await _post(run, day, postings, hour=hour)
+    await session.execute(
+        text(
+            "insert into finance.ibkr_corporate_actions"
+            " (transaction_id, account_id, ibkr_transaction_id, action_id)"
+            " values (:t, :a, :i, :action)"
+        ),
+        {"t": row.id, "a": broker.id, "i": ibkr_id, "action": action_id},
+    )
+    return row
+
+
+async def test_corporate_action_rows_merge(
+    session, run, broker, unassigned, stock, usd, gbp
+) -> None:
+    """IBKR posts each row of an action as its own transaction; the rows of one actionID are
+    one Txn, at the earliest row's day and id."""
+    new = await run(
+        create_instrument,
+        kind="equity",
+        symbol="NEWCO",
+        name="Newco",
+        decimals=4,
+        quote_instrument_id=usd.id,
+        identifiers=[],
+    )
+    day = date(2026, 11, 9)
+    before = await _post(
+        run,
+        day,
+        [
+            PostingInput(broker.id, usd.id, Decimal("5")),
+            PostingInput(unassigned, usd.id, Decimal("-5")),
+        ],
+        hour=9,
+    )
+    first = await _corporate_action(
+        session,
+        run,
+        day,
+        10,
+        broker,
+        [
+            PostingInput(broker.id, stock.id, Decimal("-5")),
+            PostingInput(unassigned, stock.id, Decimal("5")),
+        ],
+        "7000001",
+        "900001",
+    )
+    between = await _post(
+        run,
+        day,
+        [
+            PostingInput(broker.id, usd.id, Decimal("6")),
+            PostingInput(unassigned, usd.id, Decimal("-6")),
+        ],
+        hour=11,
+    )
+    await _corporate_action(
+        session,
+        run,
+        day + timedelta(days=1),
+        10,
+        broker,
+        [
+            PostingInput(broker.id, new.id, Decimal("10")),
+            PostingInput(unassigned, new.id, Decimal("-10")),
+        ],
+        "7000002",
+        "900001",
+    )
+    other = await _corporate_action(
+        session,
+        run,
+        day + timedelta(days=1),
+        11,
+        broker,
+        [
+            PostingInput(broker.id, new.id, Decimal("20")),
+            PostingInput(unassigned, new.id, Decimal("-20")),
+        ],
+        "7000003",
+        "900002",
+    )
+
+    txns = (await load_events(session, FIRST, LAST, [], (), currency_id=gbp.id)).txns
+
+    assert [(t.id, t.day, t.corporate_action) for t in txns] == [
+        (before.id, day, None),
+        (first.id, day, "900001"),
+        (between.id, day, None),
+        (other.id, day + timedelta(days=1), "900002"),
+    ]
+    merged = txns[1]
+    assert merged.occurred_at == at(day, 10)
+    assert [(leg.position, leg.instrument_id, leg.quantity) for leg in merged.legs] == [
+        (0, stock.id, Decimal("-5")),
+        (1, stock.id, Decimal("5")),
+        (2, new.id, Decimal("10")),
+        (3, new.id, Decimal("-10")),
+    ]
+
+
+async def test_trading212_corporate_action_never_merges(session, run, gbp) -> None:
+    connection = await t212_connection(run)
+    item = t212_fill(type="CASH_AND_STOCK_ACQUISITION", price=Decimal(0))
+    item["order"]["side"] = "SELL"
+    item["fill"]["walletImpact"] |= {"netValue": Decimal("30"), "taxes": []}
+    await T212Ledger(session, connection).normalize(T212_SUMMARY, T212_META, ("orders", item))
+    fill_id = (
+        await session.execute(
+            text("select id from finance.transactions where external_id = 'order:700001'")
+        )
+    ).scalar_one()
+
+    txns = (
+        await load_events(session, date(2026, 3, 1), date(2026, 3, 31), [], (), currency_id=gbp.id)
+    ).txns
+
+    # The connector posts other records of the month too; only the fill is a corporate action.
+    assert [(t.id, t.corporate_action) for t in txns if t.corporate_action] == [
+        (fill_id, f"trading212:{fill_id}")
+    ]
+
+
+async def test_void_ignored(session, run, broker, unassigned, gbp) -> None:
+    day = date(2026, 11, 10)
+    kept = await _post(
+        run,
+        day,
+        [
+            PostingInput(broker.id, gbp.id, Decimal("7")),
+            PostingInput(unassigned, gbp.id, Decimal("-7")),
+        ],
+    )
+    voided = await _post(
+        run,
+        day,
+        [
+            PostingInput(broker.id, gbp.id, Decimal("9")),
+            PostingInput(unassigned, gbp.id, Decimal("-9")),
+        ],
+    )
+    await run(void_transaction, voided.id)
+
+    events = await load_events(session, FIRST, LAST, [day], (), currency_id=gbp.id)
+
+    assert [t.id for t in events.txns] == [kept.id]
+    assert events.boundaries[day][HoldingKey(broker.id, gbp.id)].quantity == Decimal("7")
+
+
+async def test_only_the_range_is_loaded(session, run, broker, unassigned, gbp) -> None:
+    for day in (date(2026, 10, 31), FIRST, LAST, date(2026, 12, 1)):
+        await _post(
+            run,
+            day,
+            [
+                PostingInput(broker.id, gbp.id, Decimal("1")),
+                PostingInput(unassigned, gbp.id, Decimal("-1")),
+            ],
+        )
+
+    txns = (await load_events(session, FIRST, LAST, [], (), currency_id=gbp.id)).txns
+
+    assert [t.day for t in txns] == [FIRST, LAST]
+
+
+async def test_boundaries_match_holdings_on_days(
+    session, run, make_account, broker, unassigned, stock, usd, gbp
+) -> None:
+    savings = await make_account(name="Savings")
+    pension = await make_account(name="Pension", balance_mode="transactions")
+    in_transit = await run(get_or_create_system_account, "in_transit")
+    await run(
+        record_snapshot,
+        account_id=savings.id,
+        instrument_id=gbp.id,
+        quantity=Decimal("500"),
+        as_of=at(date(2026, 11, 2)),
+    )
+    await _market(run, stock, usd, gbp, date(2026, 11, 1))
+    for day, legs in (
+        (date(2026, 11, 1), ((broker.id, stock.id, "3"), (unassigned, stock.id, "-3"))),
+        (date(2026, 11, 2), ((broker.id, gbp.id, "40"), (in_transit, gbp.id, "-40"))),
+        (date(2026, 11, 3), ((pension.id, gbp.id, "60"), (unassigned, gbp.id, "-60"))),
+    ):
+        await _post(run, day, [PostingInput(a, i, Decimal(q)) for a, i, q in legs])
+    days = [date(2026, 10, 31), date(2026, 11, 2), date(2026, 11, 4)]
+
+    for excluded, currency in (((), gbp), ([pension.id], gbp), ((), usd)):
+        events = await load_events(session, FIRST, LAST, days, excluded, currency_id=currency.id)
+        on_days = await holdings_on_days(session, days, excluded, currency_id=currency.id)
+        assert events.boundaries == {
+            day: {
+                HoldingKey(h.account_id, h.instrument_id): Boundary(
+                    h.quantity, h.value, h.balance_mode, h.snapshot_date
+                )
+                for h in rows
+            }
+            for day, rows in on_days.items()
+        }
+        # Every holding at a boundary is described, as is every one a leg is on.
+        for rows in on_days.values():
+            for h in rows:
+                info = events.holdings[HoldingKey(h.account_id, h.instrument_id)]
+                assert (info.account_name, info.symbol, info.balance_mode) == (
+                    h.account_name,
+                    h.symbol,
+                    h.balance_mode,
+                )
+    assert events.boundaries[date(2026, 10, 31)] == {}
+    saved = events.boundaries[date(2026, 11, 4)][HoldingKey(savings.id, gbp.id)]
+    assert (saved.quantity, saved.balance_mode, saved.snapshot_date) == (
+        Decimal("500"),
+        "snapshots",
+        date(2026, 11, 2),
+    )
+    assert events.holdings[HoldingKey(broker.id, stock.id)].kind == "equity"
+    assert events.holdings[HoldingKey(in_transit, gbp.id)].kind == "fiat"
