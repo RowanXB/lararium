@@ -15,6 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from lararium.api.app import create_app
 from lararium.config import Settings
+from lararium.modules.finance.cost_pools import replay
+from lararium.modules.finance.holding_events import HoldingKey, load_events
 from lararium.modules.finance.income import income_report
 from lararium.modules.finance.instruments import create_instrument
 from lararium.modules.finance.investments import (
@@ -26,6 +28,7 @@ from lararium.modules.finance.ledger import void_transaction
 from lararium.modules.finance.report_currency import report_currency
 from lararium.modules.finance.snapshots import record_snapshot
 from lararium.modules.finance.system_accounts import get_or_create_system_account
+from lararium.modules.finance.valuation import holdings_asof
 
 from ..api.overrides import use_session
 from .importing.staging_helpers import isolated_example
@@ -104,19 +107,11 @@ async def _fee(run, account, money, fee) -> list:
     ]
 
 
-def _range_gains(report: InvestmentsReport, but: str | None = None) -> dict:
+def _range_gains(report: InvestmentsReport) -> dict:
     return {
         (h.account_id, h.instrument_id): (h.category, h.range_gain, h.range_fees)
         for h in report.holdings
-        if (h.range_gain or h.range_fees) and h.account_name != but
-    }
-
-
-def _income_gains(income, but: str | None = None) -> dict:
-    return {
-        (g.account_id, g.instrument_id): (g.category, g.amount, g.fees)
-        for g in income.gains
-        if g.account_name != but
+        if h.range_gain or h.range_fees
     }
 
 
@@ -125,28 +120,37 @@ def _income_gains(income, but: str | None = None) -> dict:
 async def test_range_gain_matches_income(
     session, run, make_account, unassigned, opening, gbp, usd, btc, scenario
 ) -> None:
-    """Each holding's range gain is the Income page's gain for it, and they add up to the
-    income report's gains: one number, wherever it is shown. Over several of the Income
-    page's periods, a hybrid account's gain is split from its drift at each period's end
-    (gains), so there only the other holdings are the same."""
+    """Each holding's range gain is the Income page's gain for it, whatever the Income page's
+    periods, a hybrid account's included, and they add up to the income report's gains and
+    fees: one number, wherever it is shown. Every pool ends at the holding's quantity, a
+    hybrid account's snapshots included."""
     async with isolated_example(session):
         excluded = await _build(
             session, run, make_account, unassigned, opening, gbp, usd, btc, scenario
         )
-        october = date(2026, 10, 31)
-        report = await investments_report(session, START, october, excluded)
-        income = await income_report(session, START, october, "month", excluded)
-        assert _range_gains(report) == _income_gains(income)
+        report = await investments_report(session, START, END, excluded)
+        income = await income_report(session, START, END, "month", excluded)
+        assert _range_gains(report) == {
+            (g.account_id, g.instrument_id): (g.category, g.amount, g.fees) for g in income.gains
+        }
         gains = sum((g.amount for g in income.gains), ZERO)
         assert sum((h.range_gain or ZERO for h in report.holdings), ZERO) == gains
         assert report.total.range_gain == gains
         assert report.total.range_fees == income.fees
         assert report.missing_count == 0
 
-        report = await investments_report(session, START, END, excluded)
-        income = await income_report(session, START, END, "month", excluded)
-        assert _range_gains(report, but="Hybrid") == _income_gains(income, but="Hybrid")
-        assert report.missing_count == 0
+        events = await load_events(session, SETUP, END, [], excluded, currency_id=gbp.id)
+        pools, _ = replay(events.txns, gbp.id)
+        held = await holdings_asof(session, END, excluded, currency_id=gbp.id)
+        securities = {
+            HoldingKey(h.account_id, h.instrument_id): h.quantity
+            for h in held
+            if h.instrument_id not in (gbp.id, usd.id)
+        }
+        assert {key: pool.quantity for key, pool in pools.items() if pool.quantity} == securities
+        for h in report.holdings:
+            if h.category == "investment":
+                assert h.quantity == securities.get(HoldingKey(h.account_id, h.instrument_id), 0)
 
 
 async def test_cost_and_since_bought(
@@ -314,6 +318,37 @@ async def test_hybrid_snapshot_adds_unknown_and_removes_at_average(
         Decimal(22500),
     )
     assert report.sales == []
+
+
+async def test_sale_after_snapshot(session, run, make_account, unassigned, usd, btc) -> None:
+    """A snapshot is replayed on its day: a coin bought, a snapshot showing half a coin more,
+    then a sale of all of it is one sale, a third of it of unknown cost."""
+    wallet = await make_account(name="Wallet", subtype="wallet", balance_mode="hybrid")
+    await _prices(session, btc, usd, {SETUP: Decimal(30000), date(2026, 10, 15): Decimal(40000)})
+    await _cash(run, wallet, usd, 30000, unassigned)
+    await _buy(run, wallet, btc, 1, 30000, usd, SETUP)
+    await run(
+        record_snapshot,
+        account_id=wallet.id,
+        instrument_id=btc.id,
+        quantity=Decimal("1.5"),
+        as_of=at(date(2026, 10, 10), 18),
+    )
+    sold = await _sell(run, wallet, btc, "1.5", 40000, usd, date(2026, 10, 15))
+
+    in_usd = await report_currency(session, "USD")
+    report = await investments_report(session, START, END, (), currency=in_usd)
+
+    [sale] = report.sales
+    assert (sale.transaction_id, sale.quantity, sale.proceeds, sale.cost) == (
+        sold.id,
+        Decimal("1.5"),
+        Decimal(60000),
+        Decimal(30000),
+    )
+    assert sale.unknown_share == r12(Decimal(1) / 3)
+    assert sale.realised == Decimal(10000)  # two thirds of 60000, less 30000
+    assert btc.id not in {h.instrument_id for h in report.holdings if h.quantity}
 
 
 async def test_action_past_the_end_counts_to_the_end(

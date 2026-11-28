@@ -141,8 +141,9 @@ def ledgers(draw):
     """Two months of a ledger in GBP, USD and BTC with a price and a rate every day: money
     in and out (some the source marks not spending), trades with fees, a conversion, own
     transfers in money and in kind, a coin reward, an arrival in kind, a coin spent on a
-    network fee, an opening balance, moves to and from a hidden account and a hybrid
-    account's snapshot."""
+    network fee, an opening balance, moves to and from a hidden account, and a hybrid
+    account's snapshots: of its dollars, with a posting booked days after it occurred, and of
+    coins it buys and sells around the snapshot."""
     pair = lambda low, high: st.tuples(ON_A_DAY, st.integers(low, high))  # noqa: E731
     return {
         # BTC in USD cents and USD in GBP (in 1/10000), for BEFORE and every day of the range
@@ -191,6 +192,20 @@ def ledgers(draw):
         # (day of a posting, its cents, day of the snapshot, its cents)
         "hybrid": draw(
             st.tuples(ON_A_DAY, st.integers(-50_000, 50_000), ON_A_DAY, st.integers(0, 500_000))
+        ),
+        # (day it occurred, days later it is booked, cents)
+        "late": draw(st.tuples(ON_A_DAY, st.integers(0, 4), st.integers(-20_000, 20_000))),
+        # (day of a buy, its satoshis, day of a snapshot, its satoshis, day of a sale, its
+        # satoshis)
+        "hybrid_coin": draw(
+            st.tuples(
+                ON_A_DAY,
+                st.integers(10_000, 1_000_000),
+                ON_A_DAY,
+                st.integers(0, 2_000_000),
+                ON_A_DAY,
+                st.integers(10_000, 1_000_000),
+            )
         ),
     }
 
@@ -342,6 +357,39 @@ async def _build(session, run, make_account, unassigned, opening, gbp, usd, btc,
         instrument_id=usd.id,
         quantity=Decimal(quantity) * cents,
         as_of=at(_offset(snapped_on), 18),
+    )
+    occurred, delay, amount = s["late"]
+    if amount:
+        q = Decimal(amount) * cents
+        await run(
+            post_transaction,
+            TransactionInput(
+                occurred_at=at(_offset(occurred), 9),
+                booking_date=min(_offset(occurred + delay), END),
+                description="t",
+                postings=[P(hybrid.id, usd.id, q), P(unassigned, usd.id, -q)],
+            ),
+        )
+
+    bought_on, bought, snapped_on, held, sold_on, sold = s["hybrid_coin"]
+    for day, n, sign in ((bought_on, bought, 1), (sold_on, sold, -1)):
+        when = _offset(day)
+        q, unit = sats(n), btc_usd[when]
+        legs = (
+            [P(hybrid.id, btc.id, q, cost_per_unit=unit, cost_instrument_id=usd.id)]
+            if sign > 0
+            else [P(hybrid.id, btc.id, -q, price_per_unit=unit, price_instrument_id=usd.id)]
+        )
+        paid = (q * unit).quantize(cents)
+        await _post(
+            run, when, [*legs, P(hybrid.id, usd.id, -sign * paid)], hour=10 + 4 * (sign < 0)
+        )
+    await run(
+        record_snapshot,
+        account_id=hybrid.id,
+        instrument_id=btc.id,
+        quantity=sats(held),
+        as_of=at(_offset(snapped_on), 12),
     )
     return [hidden.id]
 

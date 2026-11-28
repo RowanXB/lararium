@@ -115,6 +115,7 @@ class P:  # a posting to build a leg from
     # The flow SQL's verdicts, which the loader puts on each leg: here, the tests' own say.
     flow: bool = False
     mirror: bool = False
+    drift: bool = False  # a hybrid account's snapshot drift
 
 
 _ids = itertools.count(1000)
@@ -149,6 +150,7 @@ def txn(
                 flow=p.flow,
                 fee_mirror=p.mirror,
                 trade=trade,
+                drift=p.drift,
             )
         )
     return Txn(
@@ -443,6 +445,27 @@ def test_hybrid_drift_is_unexplained():
     assert gains.reconciliation == Reconciliation(Decimal(0), Decimal(0), Decimal(110), Decimal(0))
 
 
+def test_drift_leg_is_unexplained_on_its_day():
+    """A hybrid account's snapshot drift is valued on its day and is unexplained, never gain;
+    only the price's move after it is gain. Without a price on its day it is missing."""
+    prices = Prices(GBP, {ACME: {BEFORE: Decimal(50), END: Decimal(55)}})
+    drift = txn(DAY, P(HYBRID, ACME, 2, drift=True), prices=prices)
+    events = book([drift], prices, [BEFORE, END], opening={key(HYBRID, ACME): 10})
+
+    gains = compute_gains(events, [(DAY, END)])
+
+    # 12 shares from 50 to 55; the 2 the snapshot added were worth 100 on its day.
+    assert amounts(gains) == {key(HYBRID, ACME): 60}
+    assert gains.reconciliation == Reconciliation(Decimal(0), Decimal(0), Decimal(100), Decimal(0))
+
+    unpriced = Prices(GBP, {ACME: {END: Decimal(55)}})
+    drift = txn(DAY, P(HYBRID, ACME, 2, drift=True), prices=unpriced)
+    events = book([drift], prices, [BEFORE, END], opening={key(HYBRID, ACME): 10})
+    gains = compute_gains(events, [(DAY, END)])
+    assert (gains.gains, gains.missing_count) == ([], 1)
+    assert gains.reconciliation == NO_PARTS
+
+
 def test_snapshots_account_unexplained_only():
     prices = Prices(GBP, {FUND: {BEFORE: Decimal(10), END: Decimal(11)}})
     move = txn(DAY, P(BANK, GBP, -50), P(SNAP, GBP, 50), prices=prices)
@@ -671,7 +694,7 @@ class Spec:
 class Story:
     specs: tuple[Spec, ...]
     table: dict[UUID, Decimal | dict[date, Decimal | None]]
-    drift: tuple[tuple[date, Decimal], ...]  # HYBRID's ACME no posting explains, from the day
+    drift: tuple[tuple[date, Decimal], ...]  # HYBRID's ACME snapshot drift legs, on the day
     snapshots: tuple[tuple[date, Decimal], ...]  # SNAP's FUND, from the day
 
 
@@ -792,7 +815,7 @@ def materialise(story: Story, report: UUID) -> tuple[Events, Decimal]:
             corporate_action=s.corporate_action,
         )
         for s in story.specs
-    ]
+    ] + [txn(day, P(HYBRID, ACME, q, drift=True), prices=prices) for day, q in story.drift]
     flows = Decimal(0)
     for s in story.specs:
         for p in s.postings:
@@ -803,9 +826,8 @@ def materialise(story: Story, report: UUID) -> tuple[Events, Decimal]:
                 flows -= r12(Decimal(str(p.quantity)) * unit)
 
     def extra(day: date) -> dict[HoldingKey, Decimal]:
-        drift = sum((q for d, q in story.drift if d <= day), Decimal(0))
         fund = [q for d, q in story.snapshots if d <= day][-1]
-        return {key(HYBRID, ACME): drift, key(SNAP, FUND): fund}
+        return {key(SNAP, FUND): fund}
 
     return book(txns, prices, EDGES, opening={key(BANK, GBP): 1000}, extra=extra), flows
 
@@ -826,23 +848,9 @@ def test_periods_add_up(story: Story):
     assert fees(monthly) == fees(whole)
     assert monthly.missing_count == whole.missing_count == 0
     assert all(g.amount == r12(g.amount) for g in monthly.gains)
-    m, w = monthly.reconciliation, whole.reconciliation
-    assert (m.moved_in_kind, m.non_trade_coin_fees) == (w.moved_in_kind, w.non_trade_coin_fees)
-    if not story.drift:
-        assert by_month == by_range
-        assert m == w
-        return
-    # The drift is valued at each bucket's end, so only the drifting holding's gain plus its
-    # unexplained adds up; every other holding's gain does on its own, as does every other
-    # unexplained part (a snapshots account's), so the total's difference is that holding's.
-    drifting = key(HYBRID, ACME)
-    assert {k: v for k, v in by_month.items() if k != drifting} == {
-        k: v for k, v in by_range.items() if k != drifting
-    }
-    zero = Decimal(0)
-    assert by_month.get(drifting, zero) + m.unexplained == by_range.get(drifting, zero) + (
-        w.unexplained
-    )
+    # The gains alone add up, a hybrid account's drift on: it is valued on its own day.
+    assert by_month == by_range
+    assert monthly.reconciliation == whole.reconciliation
 
 
 @settings(max_examples=200)

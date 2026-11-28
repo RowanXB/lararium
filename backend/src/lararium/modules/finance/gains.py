@@ -4,8 +4,10 @@ holding_events loads and touches no database.
 
 A holding's gain over a period is its value at the period's end, less its value the day
 before it starts, less what its legs brought in or took out (their contributions), less the
-change of quantity no leg explains (a hybrid account's drift, valued at the end's unit
-value), less the trade fees charged to it. A snapshots account has no gain: what its legs do
+trade fees charged to it. A hybrid account's snapshot drift is a leg too (holding_events), at
+market on the day it shows, and its value is unexplained, never gain. A change of quantity
+no leg explains even then is valued at the end's unit value and is unexplained too: a
+fallback, which the loader leaves at zero. A snapshots account has no gain: what its legs do
 not explain of its change is unexplained.
 
 Every quantity change of a holding lands in exactly one place: a contribution matched by a
@@ -20,9 +22,8 @@ the flow SQL's verdict on it (holding_events, from flow_postings), the one defin
 Amounts are rounded once each, half away from zero as Postgres's round() does, to the
 reports' scale (report_scale): a leg's value, a boundary's value, a share of a sum.
 Everything else is a sum of those, so it is exact, and the periods add up to the range:
-the gains do, and so does the reconciliation. With a hybrid account's drift they do not
-alone: the drift is valued at each period's end, so a bucket's split between that
-holding's gain and unexplained differs from the range's, while their sum adds up.
+the gains do, and so does the reconciliation, a hybrid account's drift included (each
+drift leg counts in the period holding its day).
 """
 
 from bisect import bisect_right
@@ -256,9 +257,10 @@ def fee_shares(txn: Txn, values: dict[int, Decimal | None]) -> dict[int, Decimal
 
 @dataclass
 class _Period:  # a holding's legs in one period
-    value: Decimal = _ZERO
+    value: Decimal = _ZERO  # the drift's included
     quantity: Decimal = _ZERO
     fees: Decimal = _ZERO
+    drift: Decimal = _ZERO  # the drift legs' value: unexplained
     missing: bool = False
 
 
@@ -306,6 +308,8 @@ def _compute(events: Events, periods: Sequence[tuple[date, date]]) -> Gains:
                 held.missing = True
             else:
                 held.value += value
+                if leg.drift:
+                    held.drift += value
         by_position = {leg.position: leg for leg in txn.legs}
         fee_unknown = any(values[leg.position] is None for leg in fees)
         for position, share in fee_shares(txn, values).items():
@@ -340,13 +344,14 @@ def _compute(events: Events, periods: Sequence[tuple[date, date]]) -> Gains:
             mode = info.balance_mode if info else (last or first or _NO_BOUNDARY).balance_mode
             change = closing - opening - held.value - held.fees
             if mode == "snapshots":
-                unexplained += change
+                unexplained += change + held.drift
                 continue
+            # The fallback: a change of quantity no leg explains, a drift leg's included.
             drift = _drift(held.quantity, first, last, opening, closing)
             if drift is None:
                 missing.add((key, period))
                 continue
-            unexplained += drift
+            unexplained += held.drift + drift
             amount = change - drift
             if amount or held.fees:
                 is_fiat = info.kind == "fiat" if info else fiat.get(key, False)
@@ -402,8 +407,9 @@ def _drift(
     opening: Decimal,
     closing: Decimal,
 ) -> Decimal | None:
-    """The change of quantity no leg explains (a hybrid account's snapshot), at the end's
-    unit value, else the start's; None if it has neither."""
+    """The change of quantity no leg explains, at the end's unit value, else the start's;
+    None if it has neither. A fallback: a hybrid account's snapshots are drift legs, so it
+    is zero but for what valuation drops without a leg (an account closed while holding)."""
     start_quantity = first.quantity if first else _ZERO
     end_quantity = last.quantity if last else _ZERO
     quantity = end_quantity - start_quantity - explained
@@ -430,7 +436,7 @@ def _parts(
     by_period: dict[int, _Part] = defaultdict(_Part)
     for leg in txn.legs:
         period = period_of(leg.day)
-        if period is None:
+        if period is None or leg.drift:  # a drift leg's value is unexplained
             continue
         if leg.side in _HELD and leg.position not in fee_positions:
             part = by_period[period]

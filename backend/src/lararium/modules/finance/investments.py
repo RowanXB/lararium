@@ -2,12 +2,11 @@
 account in reports with its quantity, average cost, value, gain since bought and the range's
 gain and fees, and every sale in the range, valued in the report currency.
 
-The pools (cost_pools) are replayed from the ledger's first booking day to the range's end,
-so a holding's cost does not depend on where the range starts; only the sales booked in the
-range are listed. The replay sees transactions only: a hybrid account's snapshots then move
-each of its pools to the holding's quantity at the end (cost_pools.snapshot_to). The range's
-gain and fees are holding_gains' over the range as one period, the numbers the Income page
-counts.
+The pools (cost_pools) are replayed from the ledger's first day to the range's end, so a
+holding's cost does not depend on where the range starts; only the sales booked in the
+range are listed. A hybrid account's snapshots are replayed on their days as drift
+(holding_events), so each pool ends at the holding's quantity. The range's gain and fees are
+holding_gains' over the range as one period, the numbers the Income page counts.
 
 An account in snapshots mode has no gain and no cost, and is not listed. A money holding is
 listed with its fx gain only. A holding is listed while it holds something at the end or has
@@ -27,7 +26,7 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from lararium.modules.finance.cost_pools import Pool, Sale, replay, snapshot_to
+from lararium.modules.finance.cost_pools import Pool, Sale, replay
 from lararium.modules.finance.gain_reports import holding_gains
 from lararium.modules.finance.gains import Category
 from lararium.modules.finance.holding_events import HoldingKey, Txn, load_events
@@ -122,7 +121,15 @@ class _Info:
     kind: InstrumentKind
 
 
-_FIRST_DAY = text("select min(booking_date) from finance.transactions where status <> 'void'")
+# The ledger's first day: of a transaction, or of a snapshot (a hybrid account's drift).
+_FIRST_DAY = text(
+    """
+    select least(
+      (select min(booking_date) from finance.transactions where status <> 'void'),
+      (select min(as_of_date) from finance.balance_snapshots)
+    )
+"""
+)
 
 _INFO = text(
     """
@@ -200,12 +207,6 @@ async def investments_report(
     left_out = {key for key, _ in gains.missing}
     shown = set(at_end) | set(range_gains) | left_out
     infos = await _infos(session, shown | set(pools) | {sale.key for sale in sales})
-
-    # A hybrid account's snapshots, which the replay does not see.
-    for key, info in infos.items():
-        if info.balance_mode == "hybrid" and info.kind != "fiat":
-            row = at_end.get(key)
-            pools[key] = snapshot_to(pools.get(key, _EMPTY), row.quantity if row else _ZERO)
 
     holdings: list[InvestmentHolding] = []
     with localcontext(prec=_PRECISION):

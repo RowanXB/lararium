@@ -1,8 +1,11 @@
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from itertools import pairwise
 from zoneinfo import ZoneInfo
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from sqlalchemy import insert, text
 
 from lararium.modules.finance import models
@@ -26,6 +29,7 @@ from lararium.modules.finance.snapshots import record_snapshot
 from lararium.modules.finance.system_accounts import get_or_create_system_account
 from lararium.modules.finance.valuation import holdings_on_days
 
+from .importing.staging_helpers import isolated_example
 from .trading212.test_normalize import META as T212_META
 from .trading212.test_normalize import SUMMARY as T212_SUMMARY
 from .trading212.test_normalize import Ledger as T212Ledger
@@ -663,3 +667,140 @@ async def test_boundaries_match_holdings_on_days(
     )
     assert events.holdings[HoldingKey(broker.id, stock.id)].kind == "equity"
     assert events.holdings[HoldingKey(in_transit, gbp.id)].kind == "fiat"
+
+
+async def _booked(run, occurred: datetime, booked: date, account, money, quantity, unassigned):
+    """A posting on the account that occurred at the moment, booked on the day."""
+    q = Decimal(quantity)
+    return await run(
+        post_transaction,
+        TransactionInput(
+            occurred_at=occurred,
+            booking_date=booked,
+            description="t",
+            postings=[
+                PostingInput(account.id, money.id, q),
+                PostingInput(unassigned, money.id, -q),
+            ],
+        ),
+    )
+
+
+async def _snapshot(run, account, money, quantity, as_of: datetime, day: date | None = None):
+    return await run(
+        record_snapshot,
+        account_id=account.id,
+        instrument_id=money.id,
+        quantity=Decimal(quantity),
+        as_of=as_of,
+        as_of_date=day,
+    )
+
+
+async def test_hybrid_snapshot_drift(session, run, make_account, unassigned, gbp) -> None:
+    """A hybrid account's snapshot is a Txn of drift legs, its id the snapshot's: on its day,
+    what it changes that no posting explains; and on a later day, minus a posting booked then
+    that occurred before the snapshot's moment (valuation absorbs it). Of several snapshots
+    on a day, only the last counts; a snapshots account and a hidden one have no drift."""
+    pot = await make_account(name="Pot", subtype="savings_pot", balance_mode="hybrid")
+    hidden = await make_account(name="Hidden", subtype="savings_pot", balance_mode="hybrid")
+    isa = await make_account(name="ISA", subtype="broker")  # snapshots mode
+    third, tenth = date(2026, 11, 3), date(2026, 11, 10)
+    await _booked(run, at(date(2026, 10, 20)), date(2026, 10, 20), pot, gbp, 100, unassigned)
+    await _booked(run, at(third, 10), third, pot, gbp, 10, unassigned)
+    first = await _snapshot(run, pot, gbp, 150, at(third, 18))
+    await _booked(run, at(third, 20), third, pot, gbp, 5, unassigned)  # counts after it
+    await _booked(run, at(third, 9), date(2026, 11, 6), pot, gbp, 7, unassigned)  # absorbed
+    await _snapshot(run, pot, gbp, 999, at(tenth, 12))
+    last = await _snapshot(run, pot, gbp, 200, at(tenth, 15))
+    await _snapshot(run, hidden, gbp, 50, at(third, 18))
+    await _snapshot(run, isa, gbp, 50, at(third, 18))
+
+    events = await load_events(session, FIRST, LAST, [], [hidden.id], currency_id=gbp.id)
+
+    drifts = [t for t in events.txns if any(leg.drift for leg in t.legs)]
+    assert [(t.id, t.day, t.occurred_at) for t in drifts] == [
+        (first.id, third, at(third, 18)),
+        (last.id, tenth, at(tenth, 15)),
+    ]
+    assert [[(leg.day, leg.quantity) for leg in t.legs] for t in drifts] == [
+        # 150 less the 110 posted by its moment; the 7 booked on the 6th it already held.
+        [(third, Decimal(40)), (date(2026, 11, 6), Decimal(-7))],
+        # 200 less the 155 held the day before.
+        [(tenth, Decimal(45))],
+    ]
+    leg = drifts[0].legs[0]
+    assert (leg.account_id, leg.side, leg.instrument_id, leg.fiat, leg.market) == (
+        pot.id,
+        "holding",
+        gbp.id,
+        True,
+        Decimal(1),
+    )
+    assert (leg.unit, leg.is_fee, leg.flow, leg.fee_mirror, leg.trade) == (
+        None,
+        False,
+        False,
+        False,
+        False,
+    )
+    assert events.holdings[HoldingKey(pot.id, gbp.id)].balance_mode == "hybrid"
+    # Booking order: the drift on the 3rd after the 10:00 posting, before the 20:00 one.
+    assert [t.day for t in events.txns] == sorted(t.day for t in events.txns)
+
+
+HYBRID_DAYS = 16  # from 28 October
+STORY_START = date(2026, 10, 28)
+
+
+@st.composite
+def hybrid_stories(draw):
+    """Postings and snapshots of one hybrid holding: postings booked up to a day before or
+    three after they occur, snapshots dated a day either side of their moment."""
+    moment = st.tuples(st.integers(0, HYBRID_DAYS - 1), st.integers(0, 23))
+    postings = draw(
+        st.lists(st.tuples(moment, st.integers(-1, 3), st.integers(-500, 500)), max_size=12)
+    )
+    snapshots = draw(
+        st.lists(st.tuples(moment, st.integers(-1, 1), st.integers(0, 1000)), max_size=6)
+    )
+    return postings, snapshots
+
+
+@settings(max_examples=25)
+@given(story=hybrid_stories())
+async def test_drift_explains_every_day(session, run, make_account, unassigned, gbp, story):
+    """However the postings are booked and the snapshots dated, a hybrid holding's legs and
+    drift legs booked on a day are exactly valuation's change of its quantity that day, so
+    no change is left for the gains' fallback."""
+    async with isolated_example(session):
+        pot = await make_account(name="Pot", subtype="savings_pot", balance_mode="hybrid")
+        postings, snapshots = story
+        for (day, hour), delay, amount in postings:
+            occurred = at(STORY_START + timedelta(days=day), hour)
+            booked = occurred.date() + timedelta(days=delay)
+            if amount:
+                await _booked(run, occurred, booked, pot, gbp, amount, unassigned)
+        for n, ((day, hour), shift, quantity) in enumerate(snapshots):
+            # Each its own moment, so no two tie on the day, the moment and the recording.
+            as_of = at(STORY_START + timedelta(days=day), hour).replace(minute=n)
+            await _snapshot(run, pot, gbp, quantity, as_of, as_of.date() + timedelta(days=shift))
+
+        first, last = FIRST - timedelta(days=3), STORY_START + timedelta(days=HYBRID_DAYS + 3)
+        days = [
+            first - timedelta(days=1) + timedelta(days=n) for n in range((last - first).days + 2)
+        ]
+        events = await load_events(session, first, last, days, (), currency_id=gbp.id)
+        key = HoldingKey(pot.id, gbp.id)
+        booked_on: dict[date, Decimal] = {}
+        for txn in events.txns:
+            for leg in txn.legs:
+                if HoldingKey(leg.account_id, leg.instrument_id) == key:
+                    booked_on[leg.day] = booked_on.get(leg.day, Decimal(0)) + leg.quantity
+
+        def held(day: date) -> Decimal:
+            boundary = events.boundaries[day].get(key)
+            return boundary.quantity if boundary else Decimal(0)
+
+        for before, day in pairwise(days):
+            assert held(day) - held(before) == booked_on.get(day, Decimal(0)), day

@@ -6,12 +6,22 @@ A posting's side is where its account stands in the reports, as valuation and fl
 see it: the excluded accounts are hidden, and so is what In transit holds for a transfer to
 or from one of them (valuation leaves it out of In transit's balance). A hidden instrument's
 postings are left out, as valuation leaves them out.
+
+A hybrid account's snapshots are events too (drift): the change of quantity they make that
+no posting explains, on the day it shows in valuation, as a Txn of drift legs (one per
+snapshot that ends its day, its id the snapshot's). The quantity mirrors v1_balances_asof's
+rule exactly: on a day, a hybrid holding holds its latest snapshot (of the latest day, then
+moment, then recording) plus the postings booked by the day that occurred after the
+snapshot's moment; without one, its postings booked by the day. So the legs and drift legs
+booked between two days are exactly the change of the holding's quantity between them.
 """
 
+from bisect import bisect_left, bisect_right
+from collections import defaultdict
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
-from decimal import Decimal
+from datetime import date, datetime, timedelta
+from decimal import Decimal, localcontext
 from typing import Any, Literal, cast
 from uuid import UUID
 
@@ -67,6 +77,9 @@ class Leg:
     flow: bool
     fee_mirror: bool
     trade: bool
+    # A hybrid account's snapshot drift (the change of quantity no posting explains), on the
+    # holding side, without a unit, valued at market on its day.
+    drift: bool = False
 
 
 @dataclass(frozen=True)
@@ -287,6 +300,9 @@ async def load_events(
         )
         for key, head in heads.items()
     ]
+    drifts = await _drift_txns(session, first, last, excluded, currency_id, holdings)
+    if drifts:
+        txns = sorted(txns + drifts, key=lambda t: (t.day, t.occurred_at, t.id))
 
     on_days = await holdings_on_days(session, boundary_days, excluded, currency_id=currency_id)
     boundaries = {
@@ -325,3 +341,241 @@ async def _kinds(session: AsyncSession, instrument_ids: Collection[UUID]) -> dic
         {"ids": list(instrument_ids)},
     )
     return {row.id: row.kind for row in rows}
+
+
+# The snapshot each day of a shown hybrid holding ends on (valuation reads that one): the
+# latest of its day by moment, then by recording, as v1_balances_asof orders them.
+_DAY_SNAPSHOTS = text(
+    """
+    select distinct on (s.account_id, s.instrument_id, s.as_of_date)
+      s.id, s.account_id, s.instrument_id, s.quantity, s.as_of, s.as_of_date,
+      a.name as account_name, i.symbol, i.kind::text as kind
+    from finance.balance_snapshots s
+    join finance.accounts a on a.id = s.account_id
+    join finance.instruments i on i.id = s.instrument_id
+    where a.balance_mode = 'hybrid' and a.ledger_type in ('asset', 'liability')
+      and a.id <> all(:excluded) and not i.hidden and s.as_of_date <= :last
+    order by s.account_id, s.instrument_id, s.as_of_date, s.as_of desc, s.recorded_at desc
+"""
+).bindparams(
+    bindparam("excluded", type_=ARRAY(PG_UUID(as_uuid=True))),
+    bindparam("last", type_=Date),
+)
+
+# Every posting of the holdings booked by `last`, as v1_balances_asof sums them.
+_HOLDING_POSTINGS = text(
+    """
+    select p.account_id, p.instrument_id, p.quantity, t.booking_date, t.occurred_at
+    from finance.postings p
+    join finance.transactions t on t.id = p.transaction_id
+    where t.status <> 'void' and t.booking_date <= :last
+      and (p.account_id, p.instrument_id) in (
+        select k.account_id, k.instrument_id
+        from unnest(:accounts, :instruments) as k(account_id, instrument_id)
+      )
+"""
+).bindparams(
+    bindparam("accounts", type_=ARRAY(PG_UUID(as_uuid=True))),
+    bindparam("instruments", type_=ARRAY(PG_UUID(as_uuid=True))),
+    bindparam("last", type_=Date),
+)
+
+# One unit of each instrument on each day, in the currency.
+_UNIT_VALUES = text(
+    """
+    select k.instrument_id, k.day, uv.unit_value
+    from unnest(:instruments, :days) as k(instrument_id, day)
+    join finance.instruments i on i.id = k.instrument_id
+    left join lateral """
+    + UNIT_VALUE_LATERAL.format(instrument="i", day="k.day")
+    + """ uv on true
+"""
+).bindparams(
+    bindparam("instruments", type_=ARRAY(PG_UUID(as_uuid=True))),
+    bindparam("days", type_=ARRAY(Date)),
+    bindparam("currency", type_=PG_UUID(as_uuid=True)),
+)
+
+# Enough digits that a sum of quantities is exact, as the database sums them.
+_PRECISION = 100
+
+
+@dataclass(frozen=True)
+class _Snapshot:
+    id: UUID
+    quantity: Decimal
+    as_of: datetime
+    day: date
+
+
+@dataclass(frozen=True)
+class _Posted:
+    quantity: Decimal
+    day: date  # booked
+    occurred_at: datetime
+
+
+def _drift_quantities(
+    snapshots: Sequence[_Snapshot], postings: Sequence[_Posted], first: date, last: date
+) -> list[tuple[int, date, Decimal]]:
+    """A hybrid holding's drift on the days first..last: (the snapshot's index, the day, the
+    quantity), non-zero only. `snapshots` are the ones each day ends on, by day.
+
+    v1_balances_asof holds, on a day D, the snapshot S of the latest day on or before D plus
+    the postings booked by D that occurred after S's moment. What the postings booked by D
+    do not explain is then R(D) = S's quantity less the postings booked by D that occurred
+    by S's moment (0 before the first snapshot). R changes on a snapshot's day, by the
+    snapshot's drift, and on a later day that books a posting occurring by S's moment (S
+    absorbed it): by minus that posting, a drift leg of S on the posting's day."""
+    with localcontext(prec=_PRECISION):
+        days = [snap.day for snap in snapshots]
+        # Each snapshot's sum of the postings booked by a day that occurred by a moment.
+        queries = [(snap.day, snap.as_of, n, 0) for n, snap in enumerate(snapshots)]
+        queries += [
+            (snap.day - timedelta(days=1), snapshots[n - 1].as_of, n, 1)
+            for n, snap in enumerate(snapshots)
+            if n
+        ]
+        sums = _booked_by_occurred_by(postings, queries)
+        drifts: list[tuple[int, date, Decimal]] = []
+        for n, snap in enumerate(snapshots):
+            if not first <= snap.day <= last:
+                continue
+            before = snapshots[n - 1].quantity - sums[n, 1] if n else Decimal(0)
+            quantity = snap.quantity - sums[n, 0] - before
+            if quantity:
+                drifts.append((n, snap.day, quantity))
+        absorbed: defaultdict[tuple[int, date], Decimal] = defaultdict(Decimal)
+        for posted in postings:
+            n = bisect_right(days, posted.day) - 1
+            if (
+                first <= posted.day <= last
+                and n >= 0
+                and days[n] < posted.day
+                and posted.occurred_at <= snapshots[n].as_of
+            ):
+                absorbed[n, posted.day] -= posted.quantity
+        drifts += [(n, day, q) for (n, day), q in absorbed.items() if q]
+        drifts.sort(key=lambda d: (d[0], d[1]))
+        return drifts
+
+
+def _booked_by_occurred_by(
+    postings: Sequence[_Posted], queries: Sequence[tuple[date, datetime, int, int]]
+) -> dict[tuple[int, int], Decimal]:
+    """For each query (a day, a moment, its key), the quantity of the postings booked by
+    the day that occurred by the moment: postings added in booking order into a Fenwick tree
+    over their moments."""
+    moments = sorted({posted.occurred_at for posted in postings})
+    tree = [Decimal(0)] * (len(moments) + 1)
+    by_day = sorted(postings, key=lambda posted: posted.day)
+    sums: dict[tuple[int, int], Decimal] = {}
+    added = 0
+    for day, moment, *query_key in sorted(queries, key=lambda q: q[0]):
+        while added < len(by_day) and by_day[added].day <= day:
+            index = bisect_left(moments, by_day[added].occurred_at) + 1
+            while index <= len(moments):
+                tree[index] += by_day[added].quantity
+                index += index & -index
+            added += 1
+        total, index = Decimal(0), bisect_right(moments, moment)
+        while index > 0:
+            total += tree[index]
+            index -= index & -index
+        sums[query_key[0], query_key[1]] = total
+    return sums
+
+
+async def _drift_txns(
+    session: AsyncSession,
+    first: date,
+    last: date,
+    excluded: Collection[UUID],
+    currency_id: UUID,
+    holdings: dict[HoldingKey, HoldingInfo],
+) -> list[Txn]:
+    """A Txn of drift legs for each snapshot of a shown hybrid holding that has drift
+    booked first..last (_drift_quantities), adding the holdings it is on to `holdings`."""
+    snapshot_rows = list(
+        await session.execute(_DAY_SNAPSHOTS, {"excluded": list(excluded), "last": last})
+    )
+    if not snapshot_rows:
+        return []
+    snapshots: defaultdict[HoldingKey, list[_Snapshot]] = defaultdict(list)
+    infos: dict[HoldingKey, HoldingInfo] = {}
+    for row in snapshot_rows:
+        key = HoldingKey(row.account_id, row.instrument_id)
+        snapshots[key].append(_Snapshot(row.id, row.quantity, row.as_of, row.as_of_date))
+        infos[key] = HoldingInfo(row.account_name, row.symbol, row.kind, "hybrid")
+    keys = list(snapshots)
+    postings: defaultdict[HoldingKey, list[_Posted]] = defaultdict(list)
+    for row in await session.execute(
+        _HOLDING_POSTINGS,
+        {
+            "accounts": [key.account_id for key in keys],
+            "instruments": [key.instrument_id for key in keys],
+            "last": last,
+        },
+    ):
+        postings[HoldingKey(row.account_id, row.instrument_id)].append(
+            _Posted(row.quantity, row.booking_date, row.occurred_at)
+        )
+
+    found: list[tuple[HoldingKey, _Snapshot, date, Decimal]] = []
+    for key in keys:
+        held = sorted(snapshots[key], key=lambda snap: snap.day)
+        for n, day, quantity in _drift_quantities(held, postings[key], first, last):
+            found.append((key, held[n], day, quantity))
+    if not found:
+        return []
+    pairs = sorted({(key.instrument_id, day) for key, _, day, _ in found})
+    values = {
+        (row.instrument_id, row.day): row.unit_value
+        for row in await session.execute(
+            _UNIT_VALUES,
+            {
+                "instruments": [instrument for instrument, _ in pairs],
+                "days": [day for _, day in pairs],
+                "currency": currency_id,
+            },
+        )
+    }
+    legs: dict[tuple[HoldingKey, UUID], list[Leg]] = defaultdict(list)
+    heads: dict[tuple[HoldingKey, UUID], _Snapshot] = {}
+    for key, snap, day, quantity in found:
+        holdings.setdefault(key, infos[key])
+        txn_legs = legs[key, snap.id]
+        heads[key, snap.id] = snap
+        txn_legs.append(
+            Leg(
+                position=len(txn_legs),
+                account_id=key.account_id,
+                side="holding",
+                instrument_id=key.instrument_id,
+                fiat=infos[key].kind == "fiat",
+                quantity=quantity,
+                unit=None,
+                unit_instrument_id=None,
+                unit_is_cost=False,
+                is_fee=False,
+                market=values[key.instrument_id, day],
+                unit_market=None,
+                day=day,
+                flow=False,
+                fee_mirror=False,
+                trade=False,
+                drift=True,
+            )
+        )
+    return [
+        Txn(
+            id=snap.id,
+            day=snap.day,
+            occurred_at=snap.as_of,
+            income_kind=None,
+            include_in_spending=None,
+            corporate_action=None,
+            legs=tuple(legs[group]),
+        )
+        for group, snap in heads.items()
+    ]

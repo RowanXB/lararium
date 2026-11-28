@@ -19,6 +19,7 @@ from tests.finance.test_gains import (
     EXCHANGE,
     GBP,
     HIDDEN,
+    HYBRID,
     IN_TRANSIT,
     INCOME,
     NEWCO,
@@ -586,3 +587,36 @@ def test_pool_never_negative_cost_on_long(history: list[Txn]):
             assert sale.quantity > 0
             assert 0 <= sale.unknown_share <= 1
             assert sale.cost is not None and sale.cost >= 0
+
+
+def test_drift_adds_unknown_and_removes_at_average():
+    """A hybrid account's snapshot drift, in booking order: what it adds is of unknown cost,
+    what it removes takes average cost from both parts in proportion, with no sale; a sale
+    after it sells the unknown part in proportion."""
+    prices = Prices(GBP, {ACME: Decimal(100)})
+    bought = txn(
+        DAY,
+        P(HYBRID, ACME, 1, unit=100, unit_in=GBP),
+        P(HYBRID, GBP, -100),
+        prices=prices,
+    )
+    added = txn(DAY + timedelta(days=1), P(HYBRID, ACME, "0.5", drift=True), prices=prices)
+    sold = txn(
+        LATER,
+        P(HYBRID, ACME, "-1.5", unit=120, unit_in=GBP),
+        P(HYBRID, GBP, 180),
+        prices=prices,
+    )
+
+    pools, sales = replay([sold, added, bought], GBP)
+    assert pools[key(HYBRID, ACME)] == Pool(ZERO, ZERO, ZERO)
+    [sale] = sales
+    assert (sale.quantity, sale.proceeds, sale.cost) == (Decimal("1.5"), Decimal(180), 100)
+    assert sale.unknown_share == r12(Decimal(1) / 3)
+    assert sale.realised == Decimal(20)  # two thirds of 180, less 100
+
+    removed = txn(DAY + timedelta(days=1), P(HYBRID, ACME, "-0.75", drift=True), prices=prices)
+    pools, sales = replay([bought, added, removed], GBP)
+    # 1.5 held, a third unknown; half of it goes, half of each part.
+    assert pools[key(HYBRID, ACME)] == Pool(Decimal("0.75"), Decimal("0.25"), Decimal(50))
+    assert sales == []
