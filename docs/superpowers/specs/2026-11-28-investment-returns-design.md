@@ -1,7 +1,7 @@
 # Design: investment returns, FX gains and a currency switch
 
 - Date: 2026-11-28
-- Status: approved (owner, 2026-11-28)
+- Status: built (2026-11-28)
 - Builds on: `main` at `ebe562f`; the cash-flow report (`backend/src/lararium/modules/finance/cashflow.py`), the Income page (`income.py`, income-categories design `2026-11-27-income-categories-design.md`), valuation (`valuation.py`, migration `0006`)
 
 ## 1. Intent
@@ -241,7 +241,7 @@ FX data: ECB rates are stored from EUR to every fiat in the ledger and `v1_fx_ra
 
 - Migration number: after the highest on `main` when this lands (`0050` today). Draft PR #49 holds `0051`–`0058`; whichever lands second renumbers.
 - `cashflow.flows` stays the one definition of a flow; the gains reuse its valuation rules, not a copy.
-- Decimal strings, never floats, with the cash-flow report's fixed scale (`_PLACES`).
+- Decimal strings, never floats, with the cash-flow report's fixed scale (`report_scale.REPORT_PLACES`).
 - Ranges are bounded as today (`require_series_range`). A daily bucket over the longest range values every holding at every day's boundary; the builder checks that this stays within the page's current response times and narrows the work (values only at boundaries and at priceless contributions) if not.
 - Repo documents and tests use invented amounts and names.
 - Tests: property tests (Hypothesis) pin the invariants: §4.6's identity; periods add up to the range; a buy or sell at the day's market price adds no gain other than its fees; a split changes neither gain nor cost; an own transfer in kind adds no gain and carries cost; a reward is counted once; a money holding in the report currency has no `fx` gain; with every FX rate 1, any currency gives the same numbers; the Income page and the Overview still agree. Container tests run on the remote Docker host; CI runs the rest.
@@ -252,3 +252,15 @@ FX data: ECB rates are stored from EUR to every fiat in the ledger and `v1_fx_ra
 - How the corporate-action fact reaches the report (§4.2).
 - Paging the investment view's sales list (return all unless a year proves too many).
 - Calls made here without the owner's word, open to correction: holdings per (account, instrument) rather than per instrument across accounts; snapshot drift in a `hybrid` account valued at market and reported as unexplained; eToro Money's transfers naming MoneyFarm posted on the MoneyFarm account instead of Unassigned; trade fee defined as an `is_fee` posting in a trade's transaction, shared by leg value when several; FX conversion fees not trade fees; negative categories shown in the spending colour; the investment view as a third tab; the currency pick in local storage and search params; unknown cost for opening balances and arrivals in kind, taken in proportion on departure; a departure in kind or non-trade coin fee taking average cost with no realised figure; reserved category keys `investment` and `fx`; a swap's legs valued so they cancel, in the order of §4.2 (so a conversion's spread is `fx` on the other currency); IBKR corporate-action rows of one `actionID` read as one event, their cash no flow; a coin given up in a trade without its own unit realised as a sale; short positions as a negative pool; outflows marked not spending as their own reconciliation part.
+  Calls the build made:
+  - Income page: gains are a separate "Gains" list beside the entries, not entry rows, since entries carry transaction ids for the category picker and a gain has none.
+  - Investments is the fourth tab, after Spending (the Spending page postdates this spec); the Spending page also takes the currency switch.
+  - Snapshot drift in a hybrid account is an event on the snapshot's own day, valued at that day's price and counted as unexplained; the cost pools take it in date order (an addition at unknown cost, a removal at average cost). The plan first valued drift at each period's end, which broke "periods add up" and "the Investments range figure is the Income page's", so the build follows section 4.2 as written.
+  - Trading 212 states corporate actions too (its non-trade, non-transfer fill types), read as corporate actions like IBKR's. eToro, Binance and Bitcoin state none (checked in the connector code and repo specs).
+  - A corporate action's taxes stay spending; only the event's cash is no flow. A fee's mirror on Unassigned is recognised by posting order (fees before their mirror), which every connector writes today.
+  - In a corporate action across instruments, what arrives is fixed (cash at FX, securities at market) and what departs takes the rest.
+  - A swap needs something arriving and something departing; several instruments moving one way are moves in kind.
+  - A merged IBKR action keeps each leg's own booking day, and all its rows are read even when some fall outside the range.
+  - One Trading 212 acquisition's fills are not linked, so its new shares arrive at unknown cost and the old shares' cost leaves with them; grouping the fills is open for the owner.
+  - A daily breakdown of cash flow or income covers at most 366 days (a 422 beyond); week and month cover the whole range.
+  - `missing_count` counts each holding left out once over the range, as a flow without a rate is counted once.
