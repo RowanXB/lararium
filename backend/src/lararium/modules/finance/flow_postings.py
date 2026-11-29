@@ -121,9 +121,15 @@ CORPORATE_ACTION_SQL = (
 # (`is_fee`) on the account and then, after the fees, one posting per instrument on Unassigned
 # against their total (`_fees` in the ibkr and trading212 records, `fees` in binance's); other
 # postings may follow, as IBKR's rounding does. So the mirror is the first posting after the
-# fees in their instrument, off their account, that is no fee and is minus their total.
+# fees in their instrument, on an account flows are on (income, expense or equity, as
+# Unassigned is: one of the owner's own accounts holds money, it pays no fee), that is no fee
+# and is minus their total.
 FEE_MIRROR_SQL = """(
     not p.is_fee
+    and exists (
+      select 1 from finance.accounts ma
+      where ma.id = p.account_id and ma.ledger_type in ('income', 'expense', 'equity')
+    )
     and p.quantity = -(
       select coalesce(sum(fp.quantity), 0) from finance.postings fp
       where fp.transaction_id = t.id and fp.is_fee and fp.instrument_id = p.instrument_id
@@ -135,8 +141,10 @@ FEE_MIRROR_SQL = """(
     )
     and not exists (
       select 1 from finance.postings mp
+      join finance.accounts ma on ma.id = mp.account_id
       where mp.transaction_id = t.id and not mp.is_fee and mp.instrument_id = p.instrument_id
         and mp.quantity = p.quantity and mp.position < p.position
+        and ma.ledger_type in ('income', 'expense', 'equity')
         and not exists (
           select 1 from finance.postings fp
           where fp.transaction_id = t.id and fp.is_fee and fp.instrument_id = p.instrument_id

@@ -272,13 +272,15 @@ async def test_flags_are_the_flow_sql(
 ) -> None:
     """A leg is a flow's exactly when cashflow.flows returns its posting: a trade's fee
     mirror is none but a rounding posting after it is one, and so is a later posting of the
-    fee's amount on another account (only the first is the mirror); a conversion's mirror is
+    fee's amount on another account (only the first is the mirror; one on an account of the
+    owner's that holds money is none); a conversion's mirror is
     one, In transit on a transfer to a hidden account is one, and a hidden account's posting
     to In transit with no transfer naming it is none (its transaction is wholly on the
     hidden side)."""
     in_transit = await run(get_or_create_system_account, "in_transit")
     pension = await make_account(name="Pension", balance_mode="transactions")
     costs = await make_account(name="Costs", ledger_type="expense", subtype="other")
+    savings = await make_account(name="Savings", balance_mode="transactions")
     day = date(2026, 11, 6)
     buy = await _post(
         run,
@@ -290,6 +292,9 @@ async def test_flags_are_the_flow_sql(
             ),
             PostingInput(broker.id, usd.id, Decimal("-60.15")),
             PostingInput(broker.id, usd.id, Decimal("-1"), is_fee=True),
+            # The fee's amount to one of the owner's accounts first: no mirror, money moved.
+            PostingInput(savings.id, usd.id, Decimal("1")),
+            PostingInput(broker.id, usd.id, Decimal("-1")),
             PostingInput(unassigned, usd.id, Decimal("1")),
             # IBKR's rounding after the fees, on Unassigned too: no mirror, a flow.
             PostingInput(unassigned, usd.id, Decimal("0.15"), memo="rounding"),
@@ -353,6 +358,8 @@ async def test_flags_are_the_flow_sql(
         if leg.flow
     ) == sorted((f.transaction_id, f.instrument_id, f.quantity) for f in found)
     assert [(leg.flow, leg.fee_mirror, leg.trade) for leg in legs[buy.id]] == [
+        (False, False, True),
+        (False, False, True),
         (False, False, True),
         (False, False, True),
         (False, False, True),
