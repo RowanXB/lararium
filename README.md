@@ -462,8 +462,8 @@ withdrawal or network fee is its own part of the reconciliation line below.
 **The Investments page.** The fourth tab under Overview. For the dates and currency you pick it
 lists each holding, grouped by account or by kind (shares, ETF, crypto, cash and so on), with
 its quantity, cost, value, gain since bought (amount and percentage), gain over the range (the
-number the Income page counts) and fees; then every sale in the range with its proceeds, cost,
-realised gain and fees. Cash is listed with its FX gain only. An account in snapshots mode (the
+number the Income page counts, when no price or rate is missing) and fees; then every sale in the
+range with its proceeds, cost, realised gain and fees. Cash is listed with its FX gain only. An account in snapshots mode (the
 MoneyFarm ISA) is not listed: it reports balances, not trades, so it has no cost and no gain.
 
 **Average cost.** A holding's cost is its average cost, replayed from every posting since the
@@ -514,6 +514,12 @@ without a rate for a currency leaves its amounts out, as a missing price does.
   366 days. The pages break down by day only up to about six weeks.
 - Average cost is the only method: no FIFO, and no tax figures (no same-day or 30-day matching,
   no capital-gains summary).
+- A holding missing a price or rate on a day is left out of the gain of each period that day
+  bounds: the Income page's periods (days, weeks, months), the whole range on the Investments
+  page. So the two can differ, either way: a holding bought before its first price shows a
+  gain on the Investments page while the Income page leaves out its periods until then, and one
+  priced only from mid-range is left out of the Investments range while the Income page counts
+  its later months. Each page counts what it left out as missing.
 - An IBKR corporate action whose rows are booked on different days, with the range ending between
   them, shows a loss in that range that the next range gives back: a range counts only the rows
   booked by its end. A trade of its shares between those days can show a different cost once

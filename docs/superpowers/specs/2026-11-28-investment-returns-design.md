@@ -194,7 +194,7 @@ Sold in this range
 
 A pool keeps its known and unknown quantities apart; a departure takes from both in proportion. A holding with unknown quantity shows its cost and gain since bought as "unknown" for that part: known figures for the known part, and a mark that some is unknown. A sale taking from unknown quantity shows its realised figure as unknown for that share. The totals (per group and overall) add every holding's value, and the cost, value and gain since bought of the known part only, so the known part's value less its cost is its gain since bought; they say how many holdings hold some quantity of unknown cost, and are marked when any do.
 
-The view's **since bought** is value − cost; **this range** is §4.2's gain, the same number the Income page counts; **realised** is per sale. A pool's cost is in the report currency at each event's day, so switching currency recomputes it.
+The view's **since bought** is value − cost; **this range** is §4.2's gain over the range as one period, the same number the Income page counts when no value is missing (with one missing, each leaves out the periods it bounds, so the two can differ); **realised** is per sale. A pool's cost is in the report currency at each event's day, so switching currency recomputes it.
 
 Average cost is the owner-approved method (2026-11-28): close to how UK rules pool shares and coins, it handles splits by construction, and needs no lot matching.
 

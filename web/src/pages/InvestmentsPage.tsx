@@ -468,7 +468,7 @@ export function InvestmentsPage({
               <CardTitle>Holdings</CardTitle>
               <CardDescription>
                 Cost is the average cost of what is held; this range is what each holding gained,
-                fees taken off, as the Income page counts it
+                fees taken off, as the Income page counts it when no price or FX rate is missing
               </CardDescription>
             </CardHeader>
             <CardContent>
