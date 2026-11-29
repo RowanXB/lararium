@@ -3,6 +3,9 @@
 // without a change. This is the one place that turns one into words.
 export function categoryLabel(category: string | null): string {
   if (category === null || category.trim() === "") return "Uncategorised";
+  // The holdings' gains, under keys no owner's category may take.
+  if (category === "investment") return "Investment returns";
+  if (category === "fx") return "FX gains";
   const words = category.replace(/[_-]+/g, " ").trim();
   return words.charAt(0).toUpperCase() + words.slice(1);
 }

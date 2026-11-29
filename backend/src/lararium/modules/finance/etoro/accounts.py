@@ -149,3 +149,11 @@ async def trading_identifier(run: Run) -> UUID | None:
     if run.trading_id is None:
         return None
     return await account_identifier(run, run.trading_id)
+
+
+def moneyfarm_account(run: Run) -> UUID | None:
+    """The finance account of the balances' MoneyFarm entry, which an eToro Money transfer to
+    or from MoneyFarm posts on (investment-returns design §4.2a); None when the balances list
+    none or more than one."""
+    farm = [i for i, kind in run.account_types.items() if kind == "MoneyFarm"]
+    return run.accounts[farm[0]] if len(farm) == 1 else None

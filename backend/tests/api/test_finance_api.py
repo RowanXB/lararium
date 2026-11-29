@@ -11,6 +11,7 @@ from lararium.modules.finance.accounts import create_account
 from lararium.modules.finance.api import _ERRORS  # pyright: ignore[reportPrivateUsage]
 from lararium.modules.finance.instruments import get_currency
 from lararium.modules.finance.ledger import PostingInput, TransactionInput, post_transaction
+from lararium.modules.finance.system_accounts import get_or_create_system_account
 
 
 async def _gbp_id(client) -> str:
@@ -187,6 +188,62 @@ async def test_net_worth_defaults_to_365_days_up_to_today(client) -> None:
     points = (await client.get("/api/v1/finance/net-worth")).json()
     assert len(points) == 365
     assert points[-1]["day"] == datetime.now(ZoneInfo("Europe/London")).date().isoformat()
+
+
+async def test_net_worth_currency_param(client) -> None:
+    account_id, gbp_id = await _account(client), await _gbp_id(client)
+    snapshot = {"instrument_id": gbp_id, "quantity": "100", "as_of": "2026-11-01T12:00:00Z"}
+    await client.post(f"/api/v1/finance/accounts/{account_id}/snapshots", json=snapshot)
+    rate = {"base": "GBP", "quote": "USD", "rate": "1.25", "as_of_date": "2026-11-01"}
+    assert (await client.post("/api/v1/finance/fx-rates", json=rate)).is_success
+    day = {"start": "2026-11-02", "end": "2026-11-02"}
+    url = "/api/v1/finance/net-worth"
+    [gbp] = (await client.get(url, params=day)).json()
+    [usd] = (await client.get(url, params=day | {"currency": "usd"})).json()
+    assert (gbp["value"], usd["value"]) == ("100", "125.00")
+    holdings = {"date": "2026-11-02", "currency": "USD"}
+    [row] = (await client.get("/api/v1/finance/holdings", params=holdings)).json()
+    assert row["value"] == "125.00"
+    for path in ("net-worth", "holdings"):
+        bad = await client.get(f"/api/v1/finance/{path}", params={"currency": "XYZ"})
+        assert bad.status_code == 422
+        assert bad.json()["detail"]["error"] == "not_a_currency"
+
+
+async def test_flow_reports_currency_param(client, session, run) -> None:
+    gbp = await get_currency(session, "GBP")
+    bank = await run(
+        create_account, name="Bank", ledger_type="asset", subtype="bank", balance_mode="hybrid"
+    )
+    unassigned = await run(get_or_create_system_account, "unassigned")
+    for amount in ("8", "-4"):
+        await run(
+            post_transaction,
+            TransactionInput(
+                occurred_at=datetime(2026, 11, 2, 12, tzinfo=UTC),
+                description="t",
+                postings=[
+                    PostingInput(bank.id, gbp.id, Decimal(amount)),
+                    PostingInput(unassigned, gbp.id, -Decimal(amount)),
+                ],
+            ),
+        )
+    rate = {"base": "GBP", "quote": "USD", "rate": "1.25", "as_of_date": "2026-11-02"}
+    assert (await client.post("/api/v1/finance/fx-rates", json=rate)).is_success
+    day = {"start": "2026-11-02", "end": "2026-11-02"}
+    usd = day | {"currency": "usd"}
+    flow = (await client.get("/api/v1/finance/cash-flow", params=usd)).json()
+    amounts = (Decimal(flow["income"]), Decimal(flow["spending"]))
+    assert (flow["currency"], amounts) == ("USD", (Decimal(10), Decimal(5)))
+    income = (await client.get("/api/v1/finance/income", params=usd)).json()
+    assert (income["currency"], Decimal(income["total"])) == ("USD", Decimal(10))
+    spending = (await client.get("/api/v1/finance/spending", params=usd)).json()
+    assert (spending["currency"], Decimal(spending["total"])) == ("USD", Decimal(5))
+    for path in ("cash-flow", "income", "spending"):
+        assert (await client.get(f"/api/v1/finance/{path}", params=day)).json()["currency"] == "GBP"
+        bad = await client.get(f"/api/v1/finance/{path}", params={"currency": "XYZ"})
+        assert bad.status_code == 422
+        assert bad.json()["detail"]["error"] == "not_a_currency"
 
 
 def test_openapi_operation_ids_and_decimal_schema() -> None:
@@ -371,6 +428,7 @@ async def test_excluding_an_account_and_cash_flow(client) -> None:
         "start": "2026-11-02",
         "end": "2026-11-02",
         "bucket": "day",
+        "currency": "GBP",
         "income": "0",
         "spending": "0",
         "net": "0",
@@ -379,6 +437,12 @@ async def test_excluding_an_account_and_cash_flow(client) -> None:
         "categories": [],
         "payees": [],
         "hidden_accounts": [],
+        "reconciliation": {
+            "moved_in_kind": "0.000000000000",
+            "non_trade_coin_fees": "0.000000000000",
+            "unexplained": "0.000000000000",
+            "not_spending": "0",
+        },
     }
     bad = await client.get("/api/v1/finance/cash-flow", params={"bucket": "year"})
     assert bad.status_code == 422
@@ -656,12 +720,21 @@ async def test_get_income(client) -> None:
         "start": "2026-11-02",
         "end": "2026-11-02",
         "bucket": "day",
+        "currency": "GBP",
         "total": "0",
         "missing_count": 0,
         "periods": [{"start": "2026-11-02", "total": "0", "by_category": []}],
         "categories": [],
         "entries": [],
         "known_categories": [],
+        "gains": [],
+        "fees": "0",
+        "reconciliation": {
+            "moved_in_kind": "0.000000000000",
+            "non_trade_coin_fees": "0.000000000000",
+            "unexplained": "0.000000000000",
+            "not_spending": "0",
+        },
     }
     bad = await client.get("/api/v1/finance/income", params={"bucket": "year"})
     assert bad.status_code == 422
@@ -674,6 +747,7 @@ async def test_get_spending(client) -> None:
         "start": "2026-11-02",
         "end": "2026-11-02",
         "bucket": "day",
+        "currency": "GBP",
         "total": "0",
         "missing_count": 0,
         "periods": [{"start": "2026-11-02", "total": "0", "by_category": []}],

@@ -51,9 +51,22 @@ const SPENDING = {
   entries: [REFUND, SHOP],
 };
 
+const navigate = vi.fn();
+
+vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigate }));
 vi.mock("../api", () => ({
   getSpending: vi.fn(),
   listAccounts: vi.fn(),
+  listInstruments: vi.fn(async () => ({
+    data: [
+      { id: "i1", symbol: "GBP", name: "Pound sterling", kind: "fiat", hidden: false,
+        identifiers: [{ scheme: "iso4217", value: "GBP" }] },
+      { id: "i2", symbol: "USD", name: "US dollar", kind: "fiat", hidden: false,
+        identifiers: [{ scheme: "iso4217", value: "USD" }] },
+      { id: "i4", symbol: "EUR", name: "Euro", kind: "fiat", hidden: false,
+        identifiers: [{ scheme: "iso4217", value: "EUR" }] },
+    ],
+  })),
   setTransactionCategories: vi.fn(),
   getFinanceSettings: vi.fn(async () => ({ data: { reporting_currency: "GBP" } })),
 }));
@@ -61,6 +74,7 @@ vi.mock("../components/charts/EChart", () => ({ EChart: () => null }));
 
 beforeEach(() => {
   vi.clearAllMocks();
+  localStorage.clear();
   vi.mocked(getSpending).mockResolvedValue({ data: SPENDING } as never);
   vi.mocked(listAccounts).mockResolvedValue({
     data: [
@@ -71,11 +85,11 @@ beforeEach(() => {
   vi.mocked(setTransactionCategories).mockResolvedValue({ data: undefined } as never);
 });
 
-function renderPage() {
+function renderPage(initialCurrency?: string) {
   const client = new QueryClient();
   render(
     <QueryClientProvider client={client}>
-      <SpendingPage />
+      <SpendingPage initialCurrency={initialCurrency} />
     </QueryClientProvider>,
   );
   return client;
@@ -239,4 +253,34 @@ it("offers nothing made up when no category is known", async () => {
     rowOf("Corner Shop").getByLabelText(/^Category for/).getAttribute("list")!,
   )!;
   expect(list.querySelectorAll("option")).toHaveLength(0);
+});
+
+it("passes currency", async () => {
+  const user = userEvent.setup();
+  renderPage();
+  await waitFor(() =>
+    expect(getSpending).toHaveBeenLastCalledWith(
+      expect.objectContaining({ query: expect.objectContaining({ currency: "GBP" }) }),
+    ),
+  );
+  await screen.findByText("Corner Shop");
+
+  await user.click(screen.getByRole("combobox", { name: "Currency" }));
+  await user.click(await screen.findByRole("option", { name: "USD" }));
+  await waitFor(() =>
+    expect(getSpending).toHaveBeenLastCalledWith(
+      expect.objectContaining({ query: expect.objectContaining({ currency: "USD" }) }),
+    ),
+  );
+  expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ replace: true }));
+});
+
+it("opens in the currency a link gave", async () => {
+  renderPage("EUR");
+  await waitFor(() =>
+    expect(getSpending).toHaveBeenLastCalledWith(
+      expect.objectContaining({ query: expect.objectContaining({ currency: "EUR" }) }),
+    ),
+  );
+  expect(getSpending).toHaveBeenCalledTimes(1);
 });

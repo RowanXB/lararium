@@ -29,10 +29,12 @@ from lararium.modules.finance.accounts import (
     TaxWrapper,
 )
 from lararium.modules.finance.cashflow import Bucket
+from lararium.modules.finance.gains import Category
 from lararium.modules.finance.identifiers import HeldKind, IdentifierKind
 from lararium.modules.finance.importing.profiles import ProfileConfig, TimeUnit
 from lararium.modules.finance.importing.staging import BatchStatus, RowKind, RowStatus
 from lararium.modules.finance.instruments import IdentifierScheme, InstrumentKind
+from lararium.modules.finance.investments import GroupBy
 from lararium.modules.finance.ledger import TransactionOrigin, TransactionStatus
 from lararium.modules.finance.money import to_plain_str
 from lararium.modules.finance.snapshots import SnapshotKind
@@ -363,12 +365,24 @@ class CashFlowHiddenAccountOut(_Out):
     moved_out: DecimalStr  # into the hidden account: spending
 
 
+class ReconciliationOut(_Out):
+    """What else explains net worth's change over the range: net worth's change is income
+    less spending, plus moved in kind, coins spent on non-trade fees and unexplained, less
+    not spending, plus what a missing price or rate leaves out (investment returns §4.6)."""
+
+    moved_in_kind: DecimalStr  # arrivals less departures in kind, opening balances, at market
+    non_trade_coin_fees: DecimalStr  # negative: coins spent on fees outside a trade
+    unexplained: DecimalStr  # snapshot drift, and a snapshots account's change
+    not_spending: DecimalStr  # positive: outflows the source marks not spending
+
+
 class CashFlowOut(_Out):
-    """Income and spending in the reporting currency; spending is positive."""
+    """Income and spending in the report currency; spending is positive."""
 
     start: date
     end: date
     bucket: Bucket
+    currency: str  # the report currency's ISO 4217 code
     income: DecimalStr
     spending: DecimalStr
     net: DecimalStr
@@ -378,6 +392,7 @@ class CashFlowOut(_Out):
     payees: list[CashFlowPayeeOut]
     # Moves to and from each hidden account, which are flows in every total above too.
     hidden_accounts: list[CashFlowHiddenAccountOut]
+    reconciliation: ReconciliationOut
 
 
 class IncomeCategoryOut(_Out):
@@ -402,7 +417,7 @@ class IncomeEntryOut(_Out):
     counterparty_name: str | None
     quantity: DecimalStr  # in the instrument the source gave
     instrument: str  # a currency code or an asset's symbol
-    amount: DecimalStr | None  # reporting currency; None without a price or FX rate
+    amount: DecimalStr | None  # report currency; None without a price or FX rate
     source_category: str | None
     income_kind: str | None
     owner_category: str | None
@@ -410,18 +425,36 @@ class IncomeEntryOut(_Out):
     hidden_account_name: str | None  # moved in from this hidden account
 
 
+class IncomeGainOut(_Out):
+    """One holding's gain over the range: no transaction, so no category to pick."""
+
+    account_id: UUID
+    account_name: str
+    instrument_id: UUID
+    instrument: str  # a currency code or an asset's symbol
+    category: Category  # investment, or fx for money
+    amount: DecimalStr  # report currency, the fees already taken off
+    fees: DecimalStr  # the trade fees charged to it, positive
+
+
 class IncomeOut(_Out):
-    """What came in over a range, in the reporting currency."""
+    """What came in over a range, in the report currency."""
 
     start: date
     end: date
     bucket: Bucket
+    currency: str  # the report currency's ISO 4217 code
     total: DecimalStr
     missing_count: int
     periods: list[IncomePeriodOut]
     categories: list[IncomeCategoryOut]
     entries: list[IncomeEntryOut]
     known_categories: list[str]
+    gains: list[IncomeGainOut]  # largest first by absolute amount
+    # Every trade fee charged in the range (of the account, with account_id), positive, a
+    # holding's without a value included; not narrowed by category.
+    fees: DecimalStr
+    reconciliation: ReconciliationOut
 
 
 class SpendingCategoryOut(_Out):
@@ -447,7 +480,7 @@ class SpendingEntryOut(_Out):
     counterparty_name: str | None
     quantity: DecimalStr  # in the instrument the source gave; same sign as amount
     instrument: str  # a currency code or an asset's symbol
-    amount: DecimalStr | None  # reporting currency; None without a price or FX rate
+    amount: DecimalStr | None  # report currency; None without a price or FX rate
     source_category: str | None
     owner_category: str | None
     category: str | None  # the effective category
@@ -456,17 +489,89 @@ class SpendingEntryOut(_Out):
 
 
 class SpendingOut(_Out):
-    """What went out over a range, in the reporting currency."""
+    """What went out over a range, in the report currency."""
 
     start: date
     end: date
     bucket: Bucket
+    currency: str  # the report currency's ISO 4217 code
     total: DecimalStr
     missing_count: int
     periods: list[SpendingPeriodOut]
     categories: list[SpendingCategoryOut]
     entries: list[SpendingEntryOut]
     known_categories: list[str]
+
+
+class InvestmentHoldingOut(_Out):
+    """A holding at the range's end: average cost, value, and the range's gain. Money gives
+    its quantity and fx gain only."""
+
+    account_id: UUID
+    account_name: str
+    instrument_id: UUID
+    symbol: str
+    kind: InstrumentKind
+    quantity: DecimalStr
+    cost: DecimalStr | None  # of the known part; null when wholly unknown, and for money
+    unknown_quantity: DecimalStr  # the part of unknown cost
+    value: DecimalStr | None  # null without a price or rate, and for money
+    gain_since_bought: DecimalStr | None  # the known part's value less its cost
+    gain_since_bought_pct: DecimalStr | None  # of the cost; null when unknown or 0
+    range_gain: DecimalStr | None  # fees taken off; null without a price or rate
+    range_fees: DecimalStr  # the trade fees charged to it, positive
+    category: Category  # investment, or fx for money
+    status: HoldingStatus  # of its value at the end
+
+
+class InvestmentSaleOut(_Out):
+    """A sale booked in the range, at average cost."""
+
+    transaction_id: UUID
+    booking_date: date
+    account_id: UUID
+    account_name: str
+    instrument_id: UUID
+    symbol: str
+    quantity: DecimalStr  # positive
+    proceeds: DecimalStr | None  # null without a price or rate
+    cost: DecimalStr | None  # of the known share; null when wholly unknown
+    realised: DecimalStr | None  # of the known share; null when it cannot be told
+    fees: DecimalStr  # positive
+    unknown_share: DecimalStr  # 0..1, sold from quantity of unknown cost
+
+
+class InvestmentTotalsOut(_Out):
+    """The holdings' figures added up. Value is all of it; cost, known value and since
+    bought are the part of known cost, so known value less cost is since bought. Holdings
+    without a value or a range gain are left out of those figures (missing_count)."""
+
+    value: DecimalStr  # every member's value
+    cost: DecimalStr  # of the known part
+    known_value: DecimalStr  # the value of the known part
+    gain_since_bought: DecimalStr  # known value less cost
+    unknown_cost_count: int  # members holding some quantity of unknown cost
+    range_gain: DecimalStr
+    range_fees: DecimalStr
+
+
+class InvestmentGroupOut(InvestmentTotalsOut):
+    key: str  # the account's id, or the instrument kind: a holding's account_id or kind
+    name: str  # the account's name, or the instrument kind
+
+
+class InvestmentsOut(_Out):
+    """The holdings, the sales and their sums over a range, in the report currency."""
+
+    start: date
+    end: date
+    currency: str  # the report currency's ISO 4217 code
+    group_by: GroupBy
+    holdings: list[InvestmentHoldingOut]  # by group, securities before money
+    sales: list[InvestmentSaleOut]  # newest first
+    groups: list[InvestmentGroupOut]  # by name
+    total: InvestmentTotalsOut
+    missing_count: int  # holdings without a value at the end or a gain in the range
 
 
 # Imports

@@ -50,9 +50,20 @@ const INCOME = {
   entries: [ENTRY, INTEREST],
 };
 
+vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
 vi.mock("../api", () => ({
   getIncome: vi.fn(),
   listAccounts: vi.fn(),
+  listInstruments: vi.fn(async () => ({
+    data: ["GBP", "USD", "EUR"].map((code) => ({
+      id: code,
+      symbol: code,
+      name: code,
+      kind: "fiat",
+      hidden: false,
+      identifiers: [{ scheme: "iso4217", value: code }],
+    })),
+  })),
   setTransactionCategories: vi.fn(),
   getFinanceSettings: vi.fn(async () => ({ data: { reporting_currency: "GBP" } })),
 }));
@@ -422,4 +433,84 @@ it("opens a preset link whose dates are today's as the preset", async () => {
     "aria-pressed",
     "true",
   );
+});
+
+const GAINS = [
+  {
+    account_id: "a4",
+    account_name: "Broker",
+    instrument_id: "i1",
+    instrument: "VWRL",
+    category: "investment",
+    amount: "120.00",
+    fees: "2.50",
+  },
+  {
+    account_id: "a1",
+    account_name: "Current",
+    instrument_id: "i2",
+    instrument: "USD",
+    category: "fx",
+    amount: "-3.00",
+    fees: "0",
+  },
+];
+
+it("lists gains rows", async () => {
+  vi.mocked(getIncome).mockResolvedValue({
+    data: { ...INCOME, total: "1629.00", gains: GAINS, fees: "2.50" },
+  } as never);
+  renderPage();
+
+  const table = (await screen.findByText("Gains")).closest("[data-slot=card]") as HTMLElement;
+  const rows = within(table).getAllByRole("row").map((row) => row.textContent);
+  expect(rows).toEqual([
+    "AccountInstrumentCategoryAmountOf which fees",
+    "BrokerVWRLInvestment returns£120.00£2.50",
+    "CurrentUSDFX gains-£3.00—",
+  ]);
+  expect(screen.getByText("Fees").nextSibling).toHaveTextContent("£2.50");
+});
+
+it("shows no Fees figure when there are none", async () => {
+  vi.mocked(getIncome).mockResolvedValue({
+    data: { ...INCOME, gains: [GAINS[1]], fees: "0" },
+  } as never);
+  renderPage();
+
+  await screen.findByText("Gains");
+  expect(screen.queryByText("Fees")).toBeNull();
+});
+
+it("gains not selectable", async () => {
+  const user = userEvent.setup();
+  vi.mocked(getIncome).mockResolvedValue({
+    data: { ...INCOME, gains: GAINS, fees: "2.50" },
+  } as never);
+  renderPage();
+  const table = (await screen.findByText("Gains")).closest("[data-slot=card]") as HTMLElement;
+
+  // A gain has no transaction to categorise.
+  expect(within(table).queryByRole("checkbox")).toBeNull();
+  expect(within(table).queryByLabelText(/^Category for/)).toBeNull();
+  await user.click(screen.getByLabelText("Select all"));
+  expect(screen.getByText("2 selected")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Clear category" }));
+  await waitFor(() =>
+    expect(setTransactionCategories).toHaveBeenCalledWith({
+      body: { transaction_ids: ["t1", "t2"], category: null },
+      throwOnError: true,
+    }),
+  );
+});
+
+it("shows only the gains under the investment filter", async () => {
+  vi.mocked(getIncome).mockResolvedValue({
+    data: { ...INCOME, entries: [], gains: [GAINS[0]], fees: "2.50" },
+  } as never);
+  renderPage();
+
+  expect(await screen.findByText("Gains")).toBeInTheDocument();
+  expect(screen.queryByText("No income in these dates")).toBeNull();
+  expect(screen.queryByLabelText("Select all")).toBeNull();
 });

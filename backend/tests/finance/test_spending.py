@@ -8,6 +8,7 @@ from hypothesis import strategies as st
 from sqlalchemy import text
 
 from lararium.modules.finance.cashflow import cash_flow
+from lararium.modules.finance.gain_reports import holding_gains, holdings_left_out
 from lararium.modules.finance.instruments import set_hidden
 from lararium.modules.finance.ledger import (
     CounterpartyFields,
@@ -17,7 +18,8 @@ from lararium.modules.finance.ledger import (
     post_transaction,
 )
 from lararium.modules.finance.owner_categories import known_owner_categories, set_owner_category
-from lararium.modules.finance.pricing import record_price
+from lararium.modules.finance.pricing import record_fx_rate, record_price
+from lararium.modules.finance.report_currency import report_currency
 from lararium.modules.finance.spending import spending_report
 from lararium.modules.finance.system_accounts import get_or_create_system_account
 
@@ -324,7 +326,9 @@ async def test_agrees_with_cash_flow(session, run, make_account, post, gbp, btc,
             report = await spending_report(session, START, END, bucket, excluded)
             flow = await cash_flow(session, START, END, bucket, excluded)
             assert report.total == flow.spending
-            assert report.missing_count == flow.missing_count
+            # The cash flow also counts the holdings without a value (the unpriced coin's).
+            gains = await holding_gains(session, START, END, bucket, excluded, currency_id=gbp.id)
+            assert report.missing_count == flow.missing_count - holdings_left_out(gains)
             assert sum((c.amount for c in report.categories), Decimal(0)) == report.total
             assert sum((p.total for p in report.periods), Decimal(0)) == report.total
             for period in report.periods:
@@ -337,3 +341,23 @@ async def test_agrees_with_cash_flow(session, run, make_account, post, gbp, btc,
             assert {c.category: c.amount for c in report.categories} == {
                 c.category: c.spending for c in flow.categories if c.spending
             }
+
+
+async def test_report_currency_field(session, run, make_account, post, gbp, usd) -> None:
+    bank = await make_account(name="Bank", balance_mode="transactions")
+    await run(
+        record_fx_rate,
+        base_instrument_id=gbp.id,
+        quote_instrument_id=usd.id,
+        rate=Decimal("1.25"),
+        as_of_date=date(2026, 11, 2),
+    )
+    await post(bank, "-8", date(2026, 11, 2), category="groceries")
+
+    report = await spending_report(
+        session, START, END, currency=await report_currency(session, "USD")
+    )
+
+    assert (report.currency, report.total) == ("USD", Decimal("10"))
+    assert [e.amount for e in report.entries] == [Decimal("10")]
+    assert (await spending_report(session, START, END)).currency == "GBP"

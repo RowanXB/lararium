@@ -407,7 +407,8 @@ with the next week's.
 The Overview shows the dates you pick (a preset, or any two days up to today): net worth and how
 much it changed, income, spending and what is left over, bars of both by day, week or month,
 spending by category, where your money is, where it went (by payee) and the holdings on the last
-day. All of it is in your reporting currency.
+day. All of it is in the currency you pick (see [Investment returns and
+currencies](#investment-returns-and-currencies)).
 
 **What counts as income and spending.** Money that comes into or leaves your accounts:
 everything a transaction posts to an income, expense or equity account, Unassigned included,
@@ -430,6 +431,99 @@ account, apart from categories and payees.
 - Income and spending are read in more than one query. If a sync pairs a transfer between two
   of them, that one load can count the transfer's amount twice; loading the page again shows it
   right. Nothing stored is affected.
+
+## Investment returns and currencies
+
+**Investment returns and FX gains count as income.** Over the dates you pick, what each holding
+gained or lost is income, beside interest and dividends. A holding is one instrument in one
+account. Its gain is its value at the end, less its value the day before the start, less what
+went in or came out in between (a buy, a sale, a transfer, a reward), each valued on its day. So
+a buy at the market price adds no gain, a split adds none, a reward is counted once (as reward
+income, then only its later moves), and a move between two of your own accounts cancels out.
+A security's gain (shares, funds, bonds, coins, stablecoins included) is **Investment returns**.
+Cash in a currency other than the one reported in rises and falls with the rate: that is **FX
+gains**; cash in the report currency has none. A US share's gain in a GBP report includes the
+dollar's move, all of it as investment return. A loss is a negative amount and lowers income;
+the Overview shows it below the other categories in the spending colour. Nothing is stored:
+every figure is computed when a page asks for it.
+
+For example (invented figures): 10 shares are worth £1,000 the day before the start; you buy 5
+more for £510; at the end the 15 are worth £1,560. The range's return is 1,560 − 1,000 − 510 =
+£50.
+
+**Trade fees come off returns, not spending.** A fee posted in the same transaction as a trade
+(IBKR's commission, Trading 212's fees on an order, Binance's spot commission, often paid in
+BNB) is not spending. It is taken off the traded holding's gain, so a return is net of its fees,
+and the Income and Investments pages show the fees as their own figure. Had the buy above
+carried a £2 commission, the return would be £48 and spending would not change. Other fees stay
+as they were: a bank's fee or a currency conversion's fee is spending, and a coin paid as a
+withdrawal or network fee is its own part of the reconciliation line below.
+
+**The Investments page.** The fourth tab under Overview. For the dates and currency you pick it
+lists each holding, grouped by account or by kind (shares, ETF, crypto, cash and so on), with
+its quantity, cost, value, gain since bought (amount and percentage), gain over the range (the
+number the Income page counts, when no price or rate is missing) and fees; then every sale in the
+range with its proceeds, cost, realised gain and fees. Cash is listed with its FX gain only. An account in snapshots mode (the
+MoneyFarm ISA) is not listed: it reports balances, not trades, so it has no cost and no gain.
+
+**Average cost.** A holding's cost is its average cost, replayed from every posting since the
+ledger's first day, oldest first. A buy adds its price and its fee. A sale takes the average cost
+of what it sold; its realised gain is the proceeds, less its fee, less that cost. A move in kind
+between your own accounts carries its average cost with it. A reward comes in at its income
+value. A split changes the quantity, not the cost. Costs are in the report currency at each
+event's day, so switching currency recomputes them. For example (invented figures): buy 10 at
+£100 and 10 at £120, without fees, and the average is £110; sell 5 at £130 with a £1 fee, and
+the realised gain is 650 − 1 − 550 = £99, leaving 15 at a cost of £1,650.
+
+**Unknown cost.** Some quantity arrives without a price paid: an opening balance, a security
+moved in from outside your accounts, quantity a hybrid account's snapshot adds, and the new
+shares of a Trading 212 acquisition (Trading 212 books each fill as its own transaction, so
+nothing carries the old shares' cost to the new ones). That part is of unknown cost. The page
+gives the figures of the rest with a mark (*) and says how much is unknown, or shows "unknown"
+when all of it is; a sale from such quantity shows its cost and realised gain the same way. The
+totals do the same: their value is every holding's, while their cost and gain since bought are
+the known part's, marked, and the page says what that part is worth.
+
+**The reconciliation line.** Net worth's change over the range is income less spending, plus the
+parts that are neither. The Overview shows them, when not zero, in one line under income and
+spending ("Net worth also changed by"):
+
+- **Moved in kind**: securities arriving from or leaving to outside your accounts, at market
+  value. An opening balance inside the range counts here: it is where history starts.
+- **Coins spent on fees**: a coin paid as a withdrawal or network fee, at market value.
+- **Unexplained**: a hybrid account's snapshot that differs from its postings, valued on the
+  snapshot's day and never counted as a gain; and the change of an account in snapshots mode
+  (MoneyFarm) less the money moved in or out of it. Money eToro Money moves to or from MoneyFarm
+  is a move between your own accounts; money reaching MoneyFarm any other way (a bank transfer
+  straight to it) shows as spending and as unexplained.
+- **Not counted as spending**: money leaving that the bank marks as not spending.
+
+Amounts without a price or an FX rate are left out, and the page says how many.
+
+**The currency picker.** The Overview, Income, Spending and Investments pages each have a
+Currency picker listing the ledger's currencies, and every figure is then computed in the one
+picked, with the ECB's rates for each day. It starts on the reporting currency setting and never
+changes it. The pick is kept in this browser and in the page's address (`?currency=USD`), so a
+link opens in the same currency; a link's currency becomes the pick for the other tabs too (a
+code that is no currency of the ledger is ignored). A day
+without a rate for a currency leaves its amounts out, as a missing price does.
+
+### Known limits
+
+- A daily breakdown (`bucket=day` on `/finance/cash-flow` and `/finance/income`) covers at most
+  366 days. The pages break down by day only up to about six weeks.
+- Average cost is the only method: no FIFO, and no tax figures (no same-day or 30-day matching,
+  no capital-gains summary).
+- A holding missing a price or rate on a day is left out of the gain of each period that day
+  bounds: the Income page's periods (days, weeks, months), the whole range on the Investments
+  page. So the two can differ, either way: a holding bought before its first price shows a
+  gain on the Investments page while the Income page leaves out its periods until then, and one
+  priced only from mid-range is left out of the Investments range while the Income page counts
+  its later months. Each page counts what it left out as missing.
+- An IBKR corporate action whose rows are booked on different days, with the range ending between
+  them, shows a loss in that range that the next range gives back: a range counts only the rows
+  booked by its end. A trade of its shares between those days can show a different cost once
+  the range covers the later rows, since the cost pools take the whole action on its first day.
 
 ## Connecting Interactive Brokers
 

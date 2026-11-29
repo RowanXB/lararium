@@ -4,7 +4,15 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 
-import { getCashFlow, getHoldings, getNetWorth, listAccounts, listTransfers } from "../api";
+import {
+  getCashFlow,
+  getHoldings,
+  getNetWorth,
+  listAccounts,
+  listInstruments,
+  listTransfers,
+} from "../api";
+import { CHART } from "../lib/theme";
 import { presetRange } from "../lib/range";
 import { OverviewPage } from "./OverviewPage";
 
@@ -25,6 +33,12 @@ const FLOW = {
   ],
   payees: [{ name: "Corner cafe", spending: "300.00" }],
   hidden_accounts: [],
+  reconciliation: {
+    moved_in_kind: "0",
+    non_trade_coin_fees: "0",
+    unexplained: "0",
+    not_spending: "0",
+  },
 };
 
 vi.mock("../api", () => ({
@@ -33,13 +47,26 @@ vi.mock("../api", () => ({
   getCashFlow: vi.fn(),
   listAccounts: vi.fn(),
   listTransfers: vi.fn(),
+  listInstruments: vi.fn(),
   getFinanceSettings: vi.fn(async () => ({ data: { reporting_currency: "GBP" } })),
 }));
 
 // A canvas has nothing to draw on in jsdom; what the charts are given is tested beside them.
 vi.mock("../components/charts/EChart", () => ({ EChart: () => null }));
 
+const navigate = vi.fn();
+
+type Point = { day: string; value: string; missing_count: number };
+
+// The close before the range comes first, in the one reply.
+function mockNetWorth(opening: Point, series: Point[]) {
+  vi.mocked(getNetWorth).mockImplementation((async () => ({
+    data: [opening, ...series],
+  })) as never);
+}
+
 vi.mock("@tanstack/react-router", () => ({
+  useNavigate: () => navigate,
   Link: ({
     children,
     to,
@@ -53,12 +80,9 @@ vi.mock("@tanstack/react-router", () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(getNetWorth).mockResolvedValue({
-    data: [
-      { day: "2026-11-10", value: "900.00", missing_count: 0 },
-      { day: "2026-11-11", value: "1500.00", missing_count: 2 },
-    ],
-  } as never);
+  mockNetWorth({ day: "2026-11-10", value: "900.00", missing_count: 0 }, [
+    { day: "2026-11-11", value: "1500.00", missing_count: 2 },
+  ]);
   vi.mocked(getHoldings).mockResolvedValue({
     data: [
       {
@@ -75,12 +99,24 @@ beforeEach(() => {
   vi.mocked(getCashFlow).mockResolvedValue({ data: FLOW } as never);
   vi.mocked(listAccounts).mockResolvedValue({ data: [ACCOUNT] } as never);
   vi.mocked(listTransfers).mockResolvedValue({ data: [] } as never);
+  vi.mocked(listInstruments).mockResolvedValue({
+    data: [
+      { id: "i1", symbol: "GBP", name: "Pound sterling", kind: "fiat", hidden: false,
+        identifiers: [{ scheme: "iso4217", value: "GBP" }] },
+      { id: "i2", symbol: "USD", name: "US dollar", kind: "fiat", hidden: false,
+        identifiers: [{ scheme: "iso4217", value: "USD" }] },
+      { id: "i4", symbol: "EUR", name: "Euro", kind: "fiat", hidden: false,
+        identifiers: [{ scheme: "iso4217", value: "EUR" }] },
+      { id: "i3", symbol: "VWRL", name: "A world fund", kind: "etf", hidden: false },
+    ],
+  } as never);
+  localStorage.clear();
 });
 
-function renderPage() {
+function renderPage(initialCurrency?: string) {
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <OverviewPage />
+      <OverviewPage initialCurrency={initialCurrency} />
     </QueryClientProvider>,
   );
 }
@@ -96,13 +132,11 @@ it("shows net worth, its change, and warns about missing prices", async () => {
 });
 
 it("warns when earlier days in the chart are incomplete although the latest is not", async () => {
-  vi.mocked(getNetWorth).mockResolvedValue({
-    data: [
-      { day: "2026-11-09", value: "900.00", missing_count: 1 },
-      { day: "2026-11-10", value: "900.00", missing_count: 1 },
-      { day: "2026-11-11", value: "1500.00", missing_count: 0 },
-    ],
-  } as never);
+  mockNetWorth({ day: "2026-11-08", value: "900.00", missing_count: 0 }, [
+    { day: "2026-11-09", value: "900.00", missing_count: 1 },
+    { day: "2026-11-10", value: "900.00", missing_count: 1 },
+    { day: "2026-11-11", value: "1500.00", missing_count: 0 },
+  ]);
   renderPage();
 
   expect(
@@ -110,6 +144,40 @@ it("warns when earlier days in the chart are incomplete although the latest is n
       "2 earlier days in the chart leave out items missing a price or FX rate (marked in amber)",
     ),
   ).toBeInTheDocument();
+});
+
+it("says when the close the change is counted from is incomplete", async () => {
+  mockNetWorth({ day: "2026-11-10", value: "900.00", missing_count: 1 }, [
+    { day: "2026-11-11", value: "1500.00", missing_count: 0 },
+  ]);
+  renderPage();
+
+  expect(
+    await screen.findByText(
+      "The close before the range, which the change is counted from, leaves out items missing a price or FX rate",
+    ),
+  ).toBeInTheDocument();
+  // It is not a day in the chart.
+  expect(screen.queryByText(/earlier days? in the chart/)).not.toBeInTheDocument();
+});
+
+it("reads the close before the range again with the series", async () => {
+  // A day before the range is back-filled, so every close from then on is £1,000 higher: a
+  // change of the range's end alone must not count it.
+  const user = userEvent.setup();
+  renderPage();
+  await user.click(await screen.findByRole("button", { name: "Custom" }));
+  fireEvent.change(screen.getByLabelText("From"), { target: { value: "2026-10-01" } });
+  fireEvent.change(screen.getByLabelText("to"), { target: { value: "2026-10-31" } });
+  expect(await screen.findByText(/£600\.00 since/)).toBeInTheDocument();
+
+  mockNetWorth({ day: "2026-09-30", value: "1900.00", missing_count: 0 }, [
+    { day: "2026-11-15", value: "2500.00", missing_count: 0 },
+  ]);
+  fireEvent.change(screen.getByLabelText("to"), { target: { value: "2026-11-15" } });
+
+  expect(await screen.findByText("£2,500.00", { selector: "p.text-4xl" })).toBeInTheDocument();
+  expect(screen.getByText(/£600\.00 since/)).toBeInTheDocument();
 });
 
 it("shows income, spending and what is left, by category and payee", async () => {
@@ -172,12 +240,16 @@ it("asks for everything over the chosen preset", async () => {
   const range = presetRange("1y");
   await waitFor(() =>
     expect(getCashFlow).toHaveBeenLastCalledWith(
-      expect.objectContaining({ query: { ...range, bucket: "month" } }),
+      expect.objectContaining({ query: { ...range, bucket: "month", currency: "GBP" } }),
     ),
   );
-  expect(getNetWorth).toHaveBeenLastCalledWith(expect.objectContaining({ query: range }));
+  // The range's days with the close before it (the reconciliation's start), in one request,
+  // so the change is of one reading of the ledger.
+  expect(getNetWorth).toHaveBeenLastCalledWith(
+    expect.objectContaining({ query: { ...range, currency: "GBP", opening: true } }),
+  );
   expect(getHoldings).toHaveBeenLastCalledWith(
-    expect.objectContaining({ query: { date: range.end } }),
+    expect.objectContaining({ query: { date: range.end, currency: "GBP" } }),
   );
 });
 
@@ -197,7 +269,7 @@ it("takes any two days, and waits until they make a range", async () => {
   await waitFor(() =>
     expect(getCashFlow).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        query: { start: "2026-01-01", end: "2026-01-31", bucket: "day" },
+        query: { start: "2026-01-01", end: "2026-01-31", bucket: "day", currency: "GBP" },
       }),
     ),
   );
@@ -276,4 +348,129 @@ it("shows money moved to and from hidden accounts, which is in the categories to
   // The move is uncategorised spending, so it is in that category's share.
   expect(screen.getByText("43%")).toBeInTheDocument();
   expect(screen.getByText("57%")).toBeInTheDocument();
+});
+
+it("picks USD and refetches", async () => {
+  const user = userEvent.setup();
+  renderPage();
+  await screen.findByText("£2,000.00");
+
+  await user.click(screen.getByRole("combobox", { name: "Currency" }));
+  // Only the ledger's currencies are offered, not a fund.
+  expect(screen.queryByRole("option", { name: "VWRL" })).toBeNull();
+  await user.click(await screen.findByRole("option", { name: "USD" }));
+
+  await waitFor(() =>
+    expect(getCashFlow).toHaveBeenLastCalledWith(
+      expect.objectContaining({ query: expect.objectContaining({ currency: "USD" }) }),
+    ),
+  );
+  expect(getNetWorth).toHaveBeenLastCalledWith(
+    expect.objectContaining({ query: expect.objectContaining({ currency: "USD" }) }),
+  );
+  expect(getHoldings).toHaveBeenLastCalledWith(
+    expect.objectContaining({ query: expect.objectContaining({ currency: "USD" }) }),
+  );
+  expect(await screen.findByText("US$2,000.00")).toBeInTheDocument();
+  expect(localStorage.getItem("lararium.reportCurrency")).toBe("USD");
+});
+
+it("opens on the currency it was given", async () => {
+  renderPage("EUR");
+  await waitFor(() =>
+    expect(getCashFlow).toHaveBeenLastCalledWith(
+      expect.objectContaining({ query: expect.objectContaining({ currency: "EUR" }) }),
+    ),
+  );
+  expect(getCashFlow).not.toHaveBeenCalledWith(
+    expect.objectContaining({ query: expect.objectContaining({ currency: "GBP" }) }),
+  );
+});
+
+it("opens the Income and Spending pages in the same currency", async () => {
+  renderPage("USD");
+  const income = await screen.findByRole("link", { name: "See all income" });
+  const spending = await screen.findByRole("link", { name: "See all spending" });
+  for (const link of [income, spending]) {
+    const search = new URLSearchParams(link.getAttribute("href")!.split("?")[1]);
+    expect([search.get("preset"), search.get("currency")]).toEqual(["90d", "USD"]);
+  }
+});
+
+it("shows negative investment bar", async () => {
+  vi.mocked(getCashFlow).mockResolvedValue({
+    data: {
+      ...FLOW,
+      income: "1970.00",
+      net: "1470.00",
+      categories: [
+        { category: "investment", income: "-50.00", spending: "0" },
+        { category: "salary", income: "400.00", spending: "0" },
+        { category: "fx", income: "20.00", spending: "0" },
+        { category: null, income: "1600.00", spending: "200.00" },
+      ],
+    },
+  } as never);
+  renderPage();
+
+  const card = screen.getByText("Where it came from").closest("[data-slot=card]") as HTMLElement;
+  const rows = await within(card).findAllByRole("listitem");
+  // A loss goes below the others, however large.
+  expect(rows.map((row) => row.textContent)).toEqual([
+    "Uncategorised£1,600.00",
+    "Salary£400.00",
+    "FX gains£20.00",
+    "Investment returns-£50.00",
+  ]);
+  const bar = (row: HTMLElement) => row.querySelector("[style]") as HTMLElement;
+  expect(bar(rows[3]).style.backgroundColor).toBe(hexToRgb(CHART.spending));
+  expect(bar(rows[2]).style.backgroundColor).toBe(hexToRgb(CHART.income));
+});
+
+function hexToRgb(hex: string): string {
+  const [r, g, b] = [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16));
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
+it("reconciliation line hidden when all zero", async () => {
+  renderPage();
+  await screen.findByText("£2,000.00");
+
+  expect(screen.queryByText(/Moved in kind/)).toBeNull();
+  expect(screen.queryByText(/Coins spent on fees/)).toBeNull();
+  expect(screen.queryByText(/Unexplained/)).toBeNull();
+  expect(screen.queryByText(/Not counted as spending/)).toBeNull();
+});
+
+it("shows the non-zero parts of net worth's change that are not income or spending", async () => {
+  vi.mocked(getCashFlow).mockResolvedValue({
+    data: {
+      ...FLOW,
+      reconciliation: {
+        moved_in_kind: "250.00",
+        non_trade_coin_fees: "0",
+        unexplained: "-3.00",
+        not_spending: "40.00",
+      },
+    },
+  } as never);
+  renderPage();
+
+  const line = await screen.findByText(/Moved in kind/);
+  // Each part as it changed net worth: an outflow not counted as spending took money out.
+  expect(line).toHaveTextContent(
+    "Net worth also changed by: Moved in kind £250.00 · Unexplained -£3.00 · Not counted as spending -£40.00",
+  );
+  expect(screen.queryByText(/Coins spent on fees/)).toBeNull();
+});
+
+it("says how many entries the income and spending leave out", async () => {
+  vi.mocked(getCashFlow).mockResolvedValue({ data: { ...FLOW, missing_count: 3 } } as never);
+  renderPage();
+
+  expect(
+    await screen.findByText(
+      "3 entries are left out of income and spending for lack of a price or an FX rate",
+    ),
+  ).toBeInTheDocument();
 });

@@ -9,6 +9,7 @@ import {
 import { DatabaseZap, LayoutDashboard, Settings2, Wallet } from "lucide-react";
 
 import { readRangeSearch } from "./components/RangePicker";
+import { readCurrencySearch } from "./lib/currency";
 import { AccountsPage } from "./pages/AccountsPage";
 import { AddAccountPage } from "./pages/AddAccountPage";
 import { ConnectionsPage } from "./pages/ConnectionsPage";
@@ -17,6 +18,7 @@ import { ImportProfilesPage } from "./pages/ImportProfilesPage";
 import { ImportsPage } from "./pages/ImportsPage";
 import { IncomePage } from "./pages/IncomePage";
 import { InstrumentsPage } from "./pages/InstrumentsPage";
+import { InvestmentsPage } from "./pages/InvestmentsPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { PricesPage } from "./pages/PricesPage";
 import { SpendingPage } from "./pages/SpendingPage";
@@ -31,6 +33,7 @@ const SECTIONS = [
       { to: "/", label: "Overview" },
       { to: "/income", label: "Income" },
       { to: "/spending", label: "Spending" },
+      { to: "/investments", label: "Investments" },
     ],
   },
   {
@@ -122,28 +125,55 @@ const importBatchRoute = createRoute({
   },
 });
 
+// What a report page's link carries: its dates and its currency.
+function readReportSearch(search: Record<string, unknown>) {
+  return { ...readRangeSearch(search), ...readCurrencySearch(search) };
+}
+
+const overviewRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/",
+  validateSearch: readCurrencySearch,
+  component: function OverviewRoute() {
+    return <OverviewPage initialCurrency={overviewRoute.useSearch().currency} />;
+  },
+});
+
 const incomeRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/income",
-  validateSearch: readRangeSearch,
+  validateSearch: readReportSearch,
   component: function IncomeRoute() {
-    return <IncomePage initialRange={incomeRoute.useSearch()} />;
+    const search = incomeRoute.useSearch();
+    return <IncomePage initialRange={search} initialCurrency={search.currency} />;
   },
 });
 
 const spendingRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/spending",
-  validateSearch: readRangeSearch,
+  validateSearch: readReportSearch,
   component: function SpendingRoute() {
-    return <SpendingPage initialRange={spendingRoute.useSearch()} />;
+    const search = spendingRoute.useSearch();
+    return <SpendingPage initialRange={search} initialCurrency={search.currency} />;
+  },
+});
+
+const investmentsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/investments",
+  validateSearch: readReportSearch,
+  component: function InvestmentsRoute() {
+    const search = investmentsRoute.useSearch();
+    return <InvestmentsPage initialRange={search} initialCurrency={search.currency} />;
   },
 });
 
 const routeTree = rootRoute.addChildren([
-  createRoute({ getParentRoute: () => rootRoute, path: "/", component: OverviewPage }),
+  overviewRoute,
   incomeRoute,
   spendingRoute,
+  investmentsRoute,
   createRoute({ getParentRoute: () => rootRoute, path: "/accounts", component: AccountsPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/accounts/new", component: AddAccountPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/transfers", component: TransfersPage }),

@@ -737,7 +737,7 @@ export type CashFlowHiddenAccountOut = {
 /**
  * CashFlowOut
  *
- * Income and spending in the reporting currency; spending is positive.
+ * Income and spending in the report currency; spending is positive.
  */
 export type CashFlowOut = {
     /**
@@ -748,6 +748,10 @@ export type CashFlowOut = {
      * Categories
      */
     categories: Array<CashFlowCategoryOut>;
+    /**
+     * Currency
+     */
+    currency: string;
     /**
      * End
      */
@@ -776,6 +780,7 @@ export type CashFlowOut = {
      * Periods
      */
     periods: Array<CashFlowPeriodOut>;
+    reconciliation: ReconciliationOut;
     /**
      * Spending
      */
@@ -1947,9 +1952,45 @@ export type IncomeEntryOut = {
 };
 
 /**
+ * IncomeGainOut
+ *
+ * One holding's gain over the range: no transaction, so no category to pick.
+ */
+export type IncomeGainOut = {
+    /**
+     * Account Id
+     */
+    account_id: string;
+    /**
+     * Account Name
+     */
+    account_name: string;
+    /**
+     * Amount
+     */
+    amount: string;
+    /**
+     * Category
+     */
+    category: 'investment' | 'fx';
+    /**
+     * Fees
+     */
+    fees: string;
+    /**
+     * Instrument
+     */
+    instrument: string;
+    /**
+     * Instrument Id
+     */
+    instrument_id: string;
+};
+
+/**
  * IncomeOut
  *
- * What came in over a range, in the reporting currency.
+ * What came in over a range, in the report currency.
  */
 export type IncomeOut = {
     /**
@@ -1961,6 +2002,10 @@ export type IncomeOut = {
      */
     categories: Array<IncomeCategoryOut>;
     /**
+     * Currency
+     */
+    currency: string;
+    /**
      * End
      */
     end: string;
@@ -1968,6 +2013,14 @@ export type IncomeOut = {
      * Entries
      */
     entries: Array<IncomeEntryOut>;
+    /**
+     * Fees
+     */
+    fees: string;
+    /**
+     * Gains
+     */
+    gains: Array<IncomeGainOut>;
     /**
      * Known Categories
      */
@@ -1980,6 +2033,7 @@ export type IncomeOut = {
      * Periods
      */
     periods: Array<IncomePeriodOut>;
+    reconciliation: ReconciliationOut;
     /**
      * Start
      */
@@ -2098,6 +2152,252 @@ export type InstrumentUpdate = {
      * Hidden
      */
     hidden: boolean;
+};
+
+/**
+ * InvestmentGroupOut
+ */
+export type InvestmentGroupOut = {
+    /**
+     * Cost
+     */
+    cost: string;
+    /**
+     * Gain Since Bought
+     */
+    gain_since_bought: string;
+    /**
+     * Key
+     */
+    key: string;
+    /**
+     * Known Value
+     */
+    known_value: string;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Range Fees
+     */
+    range_fees: string;
+    /**
+     * Range Gain
+     */
+    range_gain: string;
+    /**
+     * Unknown Cost Count
+     */
+    unknown_cost_count: number;
+    /**
+     * Value
+     */
+    value: string;
+};
+
+/**
+ * InvestmentHoldingOut
+ *
+ * A holding at the range's end: average cost, value, and the range's gain. Money gives
+ * its quantity and fx gain only.
+ */
+export type InvestmentHoldingOut = {
+    /**
+     * Account Id
+     */
+    account_id: string;
+    /**
+     * Account Name
+     */
+    account_name: string;
+    /**
+     * Category
+     */
+    category: 'investment' | 'fx';
+    /**
+     * Cost
+     */
+    cost: string | null;
+    /**
+     * Gain Since Bought
+     */
+    gain_since_bought: string | null;
+    /**
+     * Gain Since Bought Pct
+     */
+    gain_since_bought_pct: string | null;
+    /**
+     * Instrument Id
+     */
+    instrument_id: string;
+    /**
+     * Kind
+     */
+    kind: 'fiat' | 'equity' | 'etf' | 'fund' | 'bond' | 'crypto' | 'option' | 'cfd' | 'other';
+    /**
+     * Quantity
+     */
+    quantity: string;
+    /**
+     * Range Fees
+     */
+    range_fees: string;
+    /**
+     * Range Gain
+     */
+    range_gain: string | null;
+    /**
+     * Status
+     */
+    status: 'ok' | 'missing_price' | 'missing_fx';
+    /**
+     * Symbol
+     */
+    symbol: string;
+    /**
+     * Unknown Quantity
+     */
+    unknown_quantity: string;
+    /**
+     * Value
+     */
+    value: string | null;
+};
+
+/**
+ * InvestmentSaleOut
+ *
+ * A sale booked in the range, at average cost.
+ */
+export type InvestmentSaleOut = {
+    /**
+     * Account Id
+     */
+    account_id: string;
+    /**
+     * Account Name
+     */
+    account_name: string;
+    /**
+     * Booking Date
+     */
+    booking_date: string;
+    /**
+     * Cost
+     */
+    cost: string | null;
+    /**
+     * Fees
+     */
+    fees: string;
+    /**
+     * Instrument Id
+     */
+    instrument_id: string;
+    /**
+     * Proceeds
+     */
+    proceeds: string | null;
+    /**
+     * Quantity
+     */
+    quantity: string;
+    /**
+     * Realised
+     */
+    realised: string | null;
+    /**
+     * Symbol
+     */
+    symbol: string;
+    /**
+     * Transaction Id
+     */
+    transaction_id: string;
+    /**
+     * Unknown Share
+     */
+    unknown_share: string;
+};
+
+/**
+ * InvestmentTotalsOut
+ *
+ * The holdings' figures added up. Value is all of it; cost, known value and since
+ * bought are the part of known cost, so known value less cost is since bought. Holdings
+ * without a value or a range gain are left out of those figures (missing_count).
+ */
+export type InvestmentTotalsOut = {
+    /**
+     * Cost
+     */
+    cost: string;
+    /**
+     * Gain Since Bought
+     */
+    gain_since_bought: string;
+    /**
+     * Known Value
+     */
+    known_value: string;
+    /**
+     * Range Fees
+     */
+    range_fees: string;
+    /**
+     * Range Gain
+     */
+    range_gain: string;
+    /**
+     * Unknown Cost Count
+     */
+    unknown_cost_count: number;
+    /**
+     * Value
+     */
+    value: string;
+};
+
+/**
+ * InvestmentsOut
+ *
+ * The holdings, the sales and their sums over a range, in the report currency.
+ */
+export type InvestmentsOut = {
+    /**
+     * Currency
+     */
+    currency: string;
+    /**
+     * End
+     */
+    end: string;
+    /**
+     * Group By
+     */
+    group_by: 'account' | 'kind';
+    /**
+     * Groups
+     */
+    groups: Array<InvestmentGroupOut>;
+    /**
+     * Holdings
+     */
+    holdings: Array<InvestmentHoldingOut>;
+    /**
+     * Missing Count
+     */
+    missing_count: number;
+    /**
+     * Sales
+     */
+    sales: Array<InvestmentSaleOut>;
+    /**
+     * Start
+     */
+    start: string;
+    total: InvestmentTotalsOut;
 };
 
 export type JsonValue = boolean | number | string | Array<JsonValue> | {
@@ -2367,6 +2667,32 @@ export type QifProfileConfig = {
 };
 
 /**
+ * ReconciliationOut
+ *
+ * What else explains net worth's change over the range: net worth's change is income
+ * less spending, plus moved in kind, coins spent on non-trade fees and unexplained, less
+ * not spending, plus what a missing price or rate leaves out (investment returns §4.6).
+ */
+export type ReconciliationOut = {
+    /**
+     * Moved In Kind
+     */
+    moved_in_kind: string;
+    /**
+     * Non Trade Coin Fees
+     */
+    non_trade_coin_fees: string;
+    /**
+     * Not Spending
+     */
+    not_spending: string;
+    /**
+     * Unexplained
+     */
+    unexplained: string;
+};
+
+/**
  * ReviewOut
  *
  * A value two sources of one event disagree on (design §5.7): open, or resolved by the
@@ -2587,7 +2913,7 @@ export type SpendingEntryOut = {
 /**
  * SpendingOut
  *
- * What went out over a range, in the reporting currency.
+ * What went out over a range, in the report currency.
  */
 export type SpendingOut = {
     /**
@@ -2598,6 +2924,10 @@ export type SpendingOut = {
      * Categories
      */
     categories: Array<SpendingCategoryOut>;
+    /**
+     * Currency
+     */
+    currency: string;
     /**
      * End
      */
@@ -4200,6 +4530,10 @@ export type GetCashFlowData = {
          * Bucket
          */
         bucket?: 'day' | 'week' | 'month';
+        /**
+         * Currency
+         */
+        currency?: string | null;
     };
     url: '/api/v1/finance/cash-flow';
 };
@@ -4259,6 +4593,10 @@ export type GetHoldingsData = {
          * All Accounts
          */
         all_accounts?: boolean;
+        /**
+         * Currency
+         */
+        currency?: string | null;
     };
     url: '/api/v1/finance/holdings';
 };
@@ -4561,6 +4899,10 @@ export type GetIncomeData = {
          * Category
          */
         category?: string | null;
+        /**
+         * Currency
+         */
+        currency?: string | null;
     };
     url: '/api/v1/finance/income';
 };
@@ -4670,6 +5012,48 @@ export type UpdateInstrumentResponses = {
 
 export type UpdateInstrumentResponse = UpdateInstrumentResponses[keyof UpdateInstrumentResponses];
 
+export type GetInvestmentsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Start
+         */
+        start?: string | null;
+        /**
+         * End
+         */
+        end?: string | null;
+        /**
+         * Currency
+         */
+        currency?: string | null;
+        /**
+         * Group By
+         */
+        group_by?: 'account' | 'kind';
+    };
+    url: '/api/v1/finance/investments';
+};
+
+export type GetInvestmentsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetInvestmentsError = GetInvestmentsErrors[keyof GetInvestmentsErrors];
+
+export type GetInvestmentsResponses = {
+    /**
+     * Successful Response
+     */
+    200: InvestmentsOut;
+};
+
+export type GetInvestmentsResponse = GetInvestmentsResponses[keyof GetInvestmentsResponses];
+
 export type GetNetWorthData = {
     body?: never;
     path?: never;
@@ -4682,6 +5066,14 @@ export type GetNetWorthData = {
          * End
          */
         end?: string | null;
+        /**
+         * Currency
+         */
+        currency?: string | null;
+        /**
+         * Opening
+         */
+        opening?: boolean;
     };
     url: '/api/v1/finance/net-worth';
 };
@@ -4796,6 +5188,10 @@ export type GetSpendingData = {
          * Category
          */
         category?: string | null;
+        /**
+         * Currency
+         */
+        currency?: string | null;
     };
     url: '/api/v1/finance/spending';
 };

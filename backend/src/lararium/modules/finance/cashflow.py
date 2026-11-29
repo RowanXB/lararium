@@ -1,4 +1,4 @@
-"""Income and spending over a range of days, in the reporting currency.
+"""Income and spending over a range of days, in a report currency (by default the setting).
 
 Money comes in or goes out where a transaction posts to an account outside the reports: an
 income, expense or equity account, which is also where a connector puts the unknown side of
@@ -11,10 +11,12 @@ transaction wholly on the hidden side (a hidden account's own payment, its side 
 transfer, the settlement of a transfer to or from it) is no flow. `flow_postings.py` holds
 that definition. A transfer between shown accounts posts to In transit, an asset, and a trade
 moves value inside one account, so neither is a flow. Opening balances are where an account's
-history starts, not income. Money counts, and an asset other than money only when the source
-states its transaction is income of a kind (a coin reward, and its reversal), valued at the
-asset's price on its booking day: a security arriving from nowhere (a corporate action, a
-transfer in kind) or a coin spent on a fee is neither income nor spending.
+history starts, not income. A trade fee's other side is no flow (the fee is the trade's
+cost), nor is the cash of a corporate action (the departing security's proceeds). Money
+counts, and an asset other than money only when the source states its transaction is income
+of a kind (a coin reward, and its reversal), valued at the asset's price on its booking day:
+a security arriving from nowhere (a corporate action, a transfer in kind) or a coin spent on
+a fee is neither income nor spending.
 
 Money moved between a hidden account and a shown one is so a flow like any other, income
 when it arrives and spending when it leaves, so net worth's change and income less spending
@@ -27,14 +29,17 @@ A category is whatever text decides it, not one of a fixed list: the owner's cat
 whole transaction; else, for income only, the kind of income the source states; else the
 source's own category (income-categories design §4.2). `flows` is the one definition of a
 flow, its category and its value, which every report reads.
+
+The cash-flow report also counts the holdings' gains in each period (gain_reports) as
+income, under "investment" and "fx", and returns what else explains net worth's change
+over the range (investment returns design §4.4, §4.6).
 """
 
 from collections import defaultdict
-from collections.abc import Collection
-from dataclasses import dataclass
-from datetime import date, timedelta
+from collections.abc import Collection, Iterable
+from dataclasses import dataclass, replace
+from datetime import date
 from decimal import Decimal
-from typing import Literal
 from uuid import UUID
 
 from sqlalchemy import any_, bindparam, select, text
@@ -48,12 +53,17 @@ from lararium.modules.finance.flow_postings import (
     HIDDEN_ACCOUNT_SQL,
     HIDDEN_LEGS_SQL,
     MOVE_SQL,
+    flow_bindparams,
+    flow_params,
 )
+from lararium.modules.finance.gain_reports import holding_gains, holdings_left_out
+from lararium.modules.finance.gains import Reconciliation
 from lararium.modules.finance.owner_categories import OWNER_CATEGORY_SQL
+from lararium.modules.finance.report_currency import ReportCurrency, report_currency
+from lararium.modules.finance.report_periods import Bucket, period_start, periods_of
+from lararium.modules.finance.report_scale import REPORT_PLACES
 from lararium.modules.finance.system_accounts import system_account_ids
-from lararium.modules.finance.valuation import require_series_range
-
-Bucket = Literal["day", "week", "month"]
+from lararium.modules.finance.valuation import UNIT_VALUE_LATERAL, require_series_range
 
 TOP_PAYEES = 10
 
@@ -102,7 +112,7 @@ class Flow:
     instrument_id: UUID
     instrument_code: str
     quantity: Decimal  # in the instrument; positive is income
-    amount: Decimal | None  # in the reporting currency; None without a price or FX rate
+    amount: Decimal | None  # in the report currency; None without a price or FX rate
     category: str | None  # the effective category
     has_owner_category: bool  # the owner's category decides it, so splits don't apply
     source_category: str | None
@@ -124,45 +134,33 @@ class CashFlow:
     start: date
     end: date
     bucket: Bucket
-    income: Decimal
+    currency: str  # the report currency's code
+    income: Decimal  # the holdings' gains included
     spending: Decimal  # positive: what went out
     net: Decimal  # income less spending
-    missing_count: int  # flows left out for lack of a price or an FX rate
+    # Flows, and holdings in any period, left out for lack of a price or an FX rate.
+    missing_count: int
     periods: list[PeriodTotal]  # every period of the range, in order
-    categories: list[CategoryTotal]  # largest spending first
+    # Largest spending first; the gains under "investment" and "fx", as income.
+    categories: list[CategoryTotal]
     payees: list[PayeeTotal]  # the TOP_PAYEES largest, by spending
     hidden_accounts: list[HiddenAccountTotal]  # by name; their moves are flows like any other
+    # What else explains net worth's change over the range: net worth's change is net plus
+    # moved in kind, coins spent on non-trade fees and unexplained, less not spending, plus
+    # what missing_count leaves out (investment returns design §4.6).
+    reconciliation: Reconciliation
 
 
-# Every amount, and every split's share of one, is rounded once to this many places. Postgres
-# gives a product all its digits: an inverse FX rate (1 / rate) has twenty, and times a coin's
-# eight places and a price the amount is past Decimal's 28 significant digits; so is a third
-# of an amount. Adding such amounts rounds, at different points when summing by period and by
-# category, so the two would not add up to the same total. With a fixed scale every sum is
-# exact while totals stay below 10**16.
-_PLACES = 12
-_SHARE_UNIT = Decimal(1).scaleb(-_PLACES)
+# Each amount and share is rounded once to the reports' scale (report_scale).
+_SHARE_UNIT = Decimal(1).scaleb(-REPORT_PLACES)
 
-# Each flow valued on its booking day, once per instrument and day, not once per posting:
-# money at the day's FX rate, another asset as net worth values a holding (valuation.py), at
-# its latest price on or before the day converted at the day's rate. The owner's category is
-# read once per flow, in `base`, and the effective category decided from it in the final
-# select (income-categories design §4.2).
-_REPORTING = """
-    reporting as (
-      select i.id
-      from core.settings st
-      join finance.instrument_identifiers ii
-        on ii.scheme = 'iso4217' and ii.value = st.value #>> '{}'
-      join finance.instruments i on i.id = ii.instrument_id and i.kind = 'fiat'
-      where st.key = 'finance.reporting_currency'
-    )
-"""
-
+# Each flow valued on its booking day, once per instrument and day, not once per posting, in
+# the currency bound as `:currency`: money at the day's FX rate, another asset as net worth
+# values a holding (valuation.UNIT_VALUE_LATERAL), at its latest price on or before the day
+# converted at the day's rate. The owner's category is read once per flow, in `base`, and the
+# effective category decided from it in the final select (income-categories design §4.2).
 _FLOWS = (
     "with"
-    + _REPORTING
-    + ","
     + HIDDEN_LEGS_SQL
     + """,
     base as (
@@ -191,28 +189,18 @@ _FLOWS = (
     + """
     ),
     valuations as (
-      select k.instrument_id, k.day,
-        pr.unit_price
-          * finance.v1_fx_rate(pr.price_currency_id, (select reporting.id from reporting), k.day)
-          as unit_value
+      select k.instrument_id, k.day, uv.unit_value
       from (select distinct base.instrument_id, base.day from base) k
       join finance.instruments i on i.id = k.instrument_id
-      left join lateral (
-        select 1::numeric as unit_price, i.id as price_currency_id
-        where i.kind = 'fiat'
-        union all
-        (select pc.price, pc.quote_instrument_id
-         from finance.prices pc
-         where i.kind <> 'fiat' and pc.instrument_id = i.id and pc.as_of_date <= k.day
-         order by pc.as_of_date desc, (pc.source = 'manual') desc, pc.recorded_at desc
-         limit 1)
-      ) pr on true
+      left join lateral """
+    + UNIT_VALUE_LATERAL.format(instrument="i", day="k.day")
+    + """ uv on true
     )
     select base.transaction_id, base.day,
       coalesce(own.id, sender.id) as account_id, coalesce(own.name, sender.name) as account_name,
       base.instrument_id, i.symbol as instrument_code, base.quantity,
       round(base.quantity * valuations.unit_value, """
-    + str(_PLACES)
+    + str(REPORT_PLACES)
     + """) as amount,
       coalesce(base.owner_category,
                case when base.quantity > 0 and not base.refund then base.income_kind end,
@@ -248,31 +236,6 @@ _FLOWS = (
     order by base.day, base.transaction_id, base.position
 """
 )
-
-
-def period_start(day: date, bucket: Bucket) -> date:
-    if bucket == "month":
-        return day.replace(day=1)
-    if bucket == "week":
-        return day - timedelta(days=day.weekday())
-    return day
-
-
-def _next_period(start: date, bucket: Bucket) -> date | None:
-    """The first day of the period after the one starting on `start`; None past the last day."""
-    try:
-        if bucket == "month":
-            return date(start.year + start.month // 12, start.month % 12 + 1, 1)
-        return start + timedelta(days=7 if bucket == "week" else 1)
-    except (OverflowError, ValueError):
-        return None
-
-
-def periods_of(start: date, end: date, bucket: Bucket) -> list[date]:
-    periods = [period_start(start, bucket)]
-    while (following := _next_period(periods[-1], bucket)) is not None and following <= end:
-        periods.append(following)
-    return periods
 
 
 async def _splits(
@@ -314,32 +277,45 @@ def _by_category(
     return shares
 
 
+def counts_as_income(flow: Flow) -> bool:
+    """Income, not spending: positive, and no refund (a refund is negative spending)."""
+    return flow.amount is not None and flow.amount > 0 and not flow.refund
+
+
+def not_spending(entries: Iterable[Flow]) -> Decimal:
+    """What spending leaves out because the source marks it not spending (include_in_spending
+    false): what it would have counted, an outflow as a positive figure."""
+    left_out = Decimal(0)
+    for e in entries:
+        if e.amount is not None and not counts_as_income(e) and e.include_in_spending is False:
+            left_out -= e.amount
+    return left_out
+
+
 async def flows(
-    session: AsyncSession, start: date, end: date, excluded: Collection[UUID]
+    session: AsyncSession,
+    start: date,
+    end: date,
+    excluded: Collection[UUID],
+    *,
+    currency_id: UUID | None = None,
 ) -> list[Flow]:
-    """Every flow from start to end, both included, by day.
+    """Every flow from start to end, both included, by day, valued in the currency (by
+    default the setting).
 
     A posting on one of the `excluded` accounts, or on In transit for a side of a transfer
     to or from one, is a flow naming it; a transaction wholly on their side is none
     (flow_postings.py).
     """
     require_series_range(start, end)
+    if currency_id is None:
+        currency_id = (await report_currency(session, None)).id
     system = await system_account_ids(session)
-    opening = system.get("opening_balances")
-    uuids = ARRAY(PG_UUID(as_uuid=True))
     rows = await session.execute(
         text(_FLOWS).bindparams(
-            bindparam("skipped", type_=uuids),
-            bindparam("excluded", type_=uuids),
-            bindparam("in_transit", type_=PG_UUID(as_uuid=True)),
+            *flow_bindparams(), bindparam("currency", type_=PG_UUID(as_uuid=True))
         ),
-        {
-            "start": start,
-            "end": end,
-            "skipped": [] if opening is None else [opening],
-            "excluded": list(excluded),
-            "in_transit": system.get("in_transit"),
-        },
+        {"start": start, "end": end, "currency": currency_id} | flow_params(system, excluded),
     )
     return [Flow(**row) for row in rows.mappings()]
 
@@ -350,15 +326,20 @@ async def cash_flow(
     end: date,
     bucket: Bucket = "month",
     excluded: Collection[UUID] = (),
+    *,
+    currency: ReportCurrency | None = None,
 ) -> CashFlow:
-    """Income and spending from start to end, both included.
+    """Income and spending from start to end, both included, in the currency (by default the
+    setting).
 
     Every flow counts alike in the totals, periods, categories and payees, a move to or
     from one of the `excluded` accounts too (`flows`); the moves are also totalled by hidden
     account. Spending the source itself marks as not spending (include_in_spending false) is
-    left out, which never applies to a move.
+    left out, which never applies to a move. The holdings' gains in each period are income
+    in it, under the categories "investment" and "fx" (investment returns design §4.4).
     """
-    entries = await flows(session, start, end, excluded)
+    currency = currency or await report_currency(session, None)
+    entries = await flows(session, start, end, excluded, currency_id=currency.id)
     # The owner's category covers the whole transaction, so its splits are not read.
     splits = await _splits(session, {e.transaction_id for e in entries if not e.has_owner_category})
     zero = Decimal(0)
@@ -376,7 +357,7 @@ async def cash_flow(
             continue
         period = period_start(entry.day, bucket)
         shares = _by_category(amount, entry.category, splits[entry.transaction_id])
-        if amount > 0 and not entry.refund:
+        if counts_as_income(entry):
             income_by_period[period] += amount
             for category, share in shares:
                 income_by_category[category] += share
@@ -399,6 +380,12 @@ async def cash_flow(
                 total.moved_out + max(-amount, zero),
             )
 
+    gains = await holding_gains(session, start, end, bucket, excluded, currency_id=currency.id)
+    for gain in gains.gains:
+        income_by_period[period_start(gain.period, bucket)] += gain.amount
+        income_by_category[gain.category] += gain.amount
+    missing_count += holdings_left_out(gains)
+
     categories = [
         CategoryTotal(category, income_by_category[category], spending_by_category[category])
         for category in income_by_category.keys() | spending_by_category.keys()
@@ -411,6 +398,7 @@ async def cash_flow(
         start=start,
         end=end,
         bucket=bucket,
+        currency=currency.code,
         income=income,
         spending=spending,
         net=income - spending,
@@ -422,4 +410,5 @@ async def cash_flow(
         categories=categories,
         payees=[PayeeTotal(name, spending) for name, spending in payees[:TOP_PAYEES]],
         hidden_accounts=sorted(hidden.values(), key=lambda h: (h.name, h.account_id)),
+        reconciliation=replace(gains.reconciliation, not_spending=not_spending(entries)),
     )

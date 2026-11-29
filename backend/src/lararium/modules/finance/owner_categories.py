@@ -37,18 +37,25 @@ MAX_CATEGORY_LENGTH = 64
 # category may be called this: the filter could not tell the two apart.
 UNCATEGORISED = "uncategorised"
 
+# The Income report's own categories for investment gains and FX gains; an owner category with
+# either name would merge into them.
+GAIN_CATEGORIES = frozenset({"investment", "fx"})
+RESERVED_CATEGORIES = frozenset({UNCATEGORISED}) | GAIN_CATEGORIES
+
 
 def normalise_category(text: str) -> str:
     """Trim, collapse inner whitespace runs to `_`, lower-case; 1 to 64 characters, and not
-    UNCATEGORISED."""
+    reserved (UNCATEGORISED, or the report's own investment and fx)."""
     category = re.sub(r"\s+", "_", text.strip()).lower()
     if not 1 <= len(category) <= MAX_CATEGORY_LENGTH:
         raise FinanceValidationError(
             f"a category is 1 to {MAX_CATEGORY_LENGTH} characters after trimming"
         )
-    if category == UNCATEGORISED:
+    if category in RESERVED_CATEGORIES:
         raise FinanceValidationError(
             f'"{UNCATEGORISED}" stands for no category, so it cannot be one; clear it instead'
+            if category == UNCATEGORISED
+            else f'"{category}" is the report\'s own category for gains, so it cannot be one'
         )
     return category
 

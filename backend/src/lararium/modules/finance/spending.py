@@ -32,6 +32,7 @@ from lararium.modules.finance.cashflow import (
 )
 from lararium.modules.finance.income import by_amount
 from lararium.modules.finance.owner_categories import UNCATEGORISED, known_owner_categories
+from lararium.modules.finance.report_currency import ReportCurrency, report_currency
 
 
 @dataclass(frozen=True)
@@ -57,7 +58,7 @@ class SpendingEntry:
     counterparty_name: str | None
     quantity: Decimal  # in the instrument the source gave; positive went out
     instrument: str  # its code: a currency or an asset's symbol
-    amount: Decimal | None  # in the reporting currency; None without a price or FX rate
+    amount: Decimal | None  # in the report currency; None without a price or FX rate
     source_category: str | None
     owner_category: str | None
     category: str | None  # the effective category
@@ -70,6 +71,7 @@ class SpendingReport:
     start: date
     end: date
     bucket: Bucket
+    currency: str  # the report currency's code
     total: Decimal
     missing_count: int  # entries left out of the totals for lack of a price or an FX rate
     periods: list[SpendingPeriod]  # every period of the range, in order
@@ -130,15 +132,19 @@ async def spending_report(
     excluded: Collection[UUID] = (),
     account_id: UUID | None = None,
     category: str | None = None,
+    *,
+    currency: ReportCurrency | None = None,
 ) -> SpendingReport:
     """What went out from start to end, both included.
 
     `account_id` narrows everything to one account's entries. `category` narrows the listed
-    entries only, never the totals: "uncategorised" picks those with no category.
+    entries only, never the totals: "uncategorised" picks those with no category. Amounts
+    are in the currency, by default the setting.
     """
+    currency = currency or await report_currency(session, None)
     spent = [
         f
-        for f in await flows(session, start, end, excluded)
+        for f in await flows(session, start, end, excluded, currency_id=currency.id)
         if (f.quantity < 0 or f.refund) and f.include_in_spending is not False
     ]
     if account_id is not None:
@@ -170,6 +176,7 @@ async def spending_report(
         start=start,
         end=end,
         bucket=bucket,
+        currency=currency.code,
         total=sum(by_period.values(), Decimal(0)),
         missing_count=missing_count,
         periods=[

@@ -34,6 +34,7 @@ from lararium.modules.finance import (
     errors,
     income,
     instruments,
+    investments,
     ledger,
     owner_categories,
     pricing,
@@ -43,6 +44,7 @@ from lararium.modules.finance import (
 )
 from lararium.modules.finance.importing import catalog, commit, parsed, profiles, staging
 from lararium.modules.finance.money import to_plain_str
+from lararium.modules.finance.report_currency import report_currency
 from lararium.modules.finance.schemas import (
     AccountClose,
     AccountCreate,
@@ -68,6 +70,7 @@ from lararium.modules.finance.schemas import (
     InstrumentCreate,
     InstrumentOut,
     InstrumentUpdate,
+    InvestmentsOut,
     NetWorthPointOut,
     PriceCreate,
     SnapshotCreate,
@@ -516,13 +519,18 @@ async def get_holdings(
     session: SessionDep,
     day: Annotated[date | None, Query(alias="date")] = None,
     all_accounts: bool = False,
+    currency: str | None = None,
 ) -> list[HoldingOut]:
-    """Holdings valued in the reporting currency, without the accounts left out of reports
-    unless `all_accounts`; the date defaults to today."""
+    """Holdings valued in the currency (an ISO 4217 code; the reporting currency by default),
+    without the accounts left out of reports unless `all_accounts`; the date defaults to
+    today."""
+    report = await report_currency(session, currency)
     excluded: frozenset[UUID] = (
         frozenset() if all_accounts else await accounts.excluded_account_ids(session)
     )
-    rows = await valuation.holdings_asof(session, day or await _today(session), excluded)
+    rows = await valuation.holdings_asof(
+        session, day or await _today(session), excluded, currency_id=report.id
+    )
     return [HoldingOut.model_validate(row) for row in rows]
 
 
@@ -539,13 +547,22 @@ async def _year_to(
 
 @router.get("/net-worth", name="get_net_worth")
 async def get_net_worth(
-    session: SessionDep, start: date | None = None, end: date | None = None
+    session: SessionDep,
+    start: date | None = None,
+    end: date | None = None,
+    currency: str | None = None,
+    opening: bool = False,
 ) -> list[NetWorthPointOut]:
-    """Daily net worth, without the accounts left out of reports; defaults to the 365 days up
-    to and including today."""
+    """Daily net worth in the currency (an ISO 4217 code; the reporting currency by default),
+    without the accounts left out of reports; defaults to the 365 days up to and including
+    today. With `opening`, the close of the day before the range comes first, from the same
+    reading of the ledger (a range's change counts from it); the range alone is bounded."""
+    report = await report_currency(session, currency)
     start, end = await _year_to(session, start, end)
     excluded = await accounts.excluded_account_ids(session)
-    points = await valuation.net_worth_series(session, start, end, excluded)
+    points = await valuation.net_worth_series(
+        session, start, end, excluded, currency_id=report.id, opening=opening
+    )
     return [NetWorthPointOut.model_validate(point) for point in points]
 
 
@@ -555,13 +572,18 @@ async def get_cash_flow(
     start: date | None = None,
     end: date | None = None,
     bucket: cashflow.Bucket = "month",
+    currency: str | None = None,
 ) -> CashFlowOut:
-    """Income and spending by period, category and payee, without the accounts left out of
-    reports; defaults to the 365 days up to and including today."""
+    """Income and spending by period, category and payee in the currency (an ISO 4217 code;
+    the reporting currency by default), without the accounts left out of reports; defaults
+    to the 365 days up to and including today. Income includes the holdings' gains, and the
+    reconciliation gives what else explains net worth's change. A day bucket covers at most
+    366 days."""
+    report = await report_currency(session, currency)
     start, end = await _year_to(session, start, end)
     excluded = await accounts.excluded_account_ids(session)
     return CashFlowOut.model_validate(
-        await cashflow.cash_flow(session, start, end, bucket, excluded)
+        await cashflow.cash_flow(session, start, end, bucket, excluded, currency=report)
     )
 
 
@@ -573,14 +595,20 @@ async def get_income(
     bucket: cashflow.Bucket = "month",
     account_id: UUID | None = None,
     category: str | None = None,
+    currency: str | None = None,
 ) -> IncomeOut:
-    """What came in by period, category and entry, without the accounts left out of reports;
-    defaults to the 365 days up to and including today. `category` narrows the entries only
-    ("uncategorised" for none)."""
+    """What came in by period, category and entry in the currency (an ISO 4217 code; the
+    reporting currency by default), without the accounts left out of reports; defaults to
+    the 365 days up to and including today. The total includes the holdings' gains, listed
+    apart from the entries. `category` narrows the entries and gains only ("uncategorised"
+    for none, "investment" or "fx" for the gains). A day bucket covers at most 366 days."""
+    report = await report_currency(session, currency)
     start, end = await _year_to(session, start, end)
     excluded = await accounts.excluded_account_ids(session)
     return IncomeOut.model_validate(
-        await income.income_report(session, start, end, bucket, excluded, account_id, category)
+        await income.income_report(
+            session, start, end, bucket, excluded, account_id, category, currency=report
+        )
     )
 
 
@@ -592,14 +620,42 @@ async def get_spending(
     bucket: cashflow.Bucket = "month",
     account_id: UUID | None = None,
     category: str | None = None,
+    currency: str | None = None,
 ) -> SpendingOut:
-    """What went out by period, category and entry, without the accounts left out of reports;
-    defaults to the 365 days up to and including today. `category` narrows the entries only
+    """What went out by period, category and entry in the currency (an ISO 4217 code; the
+    reporting currency by default), without the accounts left out of reports; defaults to
+    the 365 days up to and including today. `category` narrows the entries only
     ("uncategorised" for none)."""
+    report = await report_currency(session, currency)
     start, end = await _year_to(session, start, end)
     excluded = await accounts.excluded_account_ids(session)
     return SpendingOut.model_validate(
-        await spending.spending_report(session, start, end, bucket, excluded, account_id, category)
+        await spending.spending_report(
+            session, start, end, bucket, excluded, account_id, category, currency=report
+        )
+    )
+
+
+@router.get("/investments", name="get_investments")
+async def get_investments(
+    session: SessionDep,
+    start: date | None = None,
+    end: date | None = None,
+    currency: str | None = None,
+    group_by: investments.GroupBy = "account",
+) -> InvestmentsOut:
+    """Each holding's quantity, average cost, value, gain since bought and the range's gain
+    and fees, grouped by account or instrument kind, and every sale in the range, in the
+    currency (an ISO 4217 code; the reporting currency by default), without the accounts
+    left out of reports; defaults to the 365 days up to and including today. Accounts in
+    snapshots mode are not listed."""
+    report = await report_currency(session, currency)
+    start, end = await _year_to(session, start, end)
+    excluded = await accounts.excluded_account_ids(session)
+    return InvestmentsOut.model_validate(
+        await investments.investments_report(
+            session, start, end, excluded, currency=report, group_by=group_by
+        )
     )
 
 

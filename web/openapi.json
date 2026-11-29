@@ -1417,7 +1417,7 @@
         "type": "object"
       },
       "CashFlowOut": {
-        "description": "Income and spending in the reporting currency; spending is positive.",
+        "description": "Income and spending in the report currency; spending is positive.",
         "properties": {
           "bucket": {
             "enum": [
@@ -1434,6 +1434,10 @@
             },
             "title": "Categories",
             "type": "array"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
           },
           "end": {
             "format": "date",
@@ -1475,6 +1479,9 @@
             "title": "Periods",
             "type": "array"
           },
+          "reconciliation": {
+            "$ref": "#/components/schemas/ReconciliationOut"
+          },
           "spending": {
             "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
             "title": "Spending",
@@ -1490,6 +1497,7 @@
           "start",
           "end",
           "bucket",
+          "currency",
           "income",
           "spending",
           "net",
@@ -1497,7 +1505,8 @@
           "periods",
           "categories",
           "payees",
-          "hidden_accounts"
+          "hidden_accounts",
+          "reconciliation"
         ],
         "title": "CashFlowOut",
         "type": "object"
@@ -4157,8 +4166,60 @@
         "title": "IncomeEntryOut",
         "type": "object"
       },
+      "IncomeGainOut": {
+        "description": "One holding's gain over the range: no transaction, so no category to pick.",
+        "properties": {
+          "account_id": {
+            "format": "uuid",
+            "title": "Account Id",
+            "type": "string"
+          },
+          "account_name": {
+            "title": "Account Name",
+            "type": "string"
+          },
+          "amount": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Amount",
+            "type": "string"
+          },
+          "category": {
+            "enum": [
+              "investment",
+              "fx"
+            ],
+            "title": "Category",
+            "type": "string"
+          },
+          "fees": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Fees",
+            "type": "string"
+          },
+          "instrument": {
+            "title": "Instrument",
+            "type": "string"
+          },
+          "instrument_id": {
+            "format": "uuid",
+            "title": "Instrument Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_id",
+          "account_name",
+          "instrument_id",
+          "instrument",
+          "category",
+          "amount",
+          "fees"
+        ],
+        "title": "IncomeGainOut",
+        "type": "object"
+      },
       "IncomeOut": {
-        "description": "What came in over a range, in the reporting currency.",
+        "description": "What came in over a range, in the report currency.",
         "properties": {
           "bucket": {
             "enum": [
@@ -4176,6 +4237,10 @@
             "title": "Categories",
             "type": "array"
           },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
           "end": {
             "format": "date",
             "title": "End",
@@ -4186,6 +4251,18 @@
               "$ref": "#/components/schemas/IncomeEntryOut"
             },
             "title": "Entries",
+            "type": "array"
+          },
+          "fees": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Fees",
+            "type": "string"
+          },
+          "gains": {
+            "items": {
+              "$ref": "#/components/schemas/IncomeGainOut"
+            },
+            "title": "Gains",
             "type": "array"
           },
           "known_categories": {
@@ -4206,6 +4283,9 @@
             "title": "Periods",
             "type": "array"
           },
+          "reconciliation": {
+            "$ref": "#/components/schemas/ReconciliationOut"
+          },
           "start": {
             "format": "date",
             "title": "Start",
@@ -4221,12 +4301,16 @@
           "start",
           "end",
           "bucket",
+          "currency",
           "total",
           "missing_count",
           "periods",
           "categories",
           "entries",
-          "known_categories"
+          "known_categories",
+          "gains",
+          "fees",
+          "reconciliation"
         ],
         "title": "IncomeOut",
         "type": "object"
@@ -4432,6 +4516,432 @@
           "hidden"
         ],
         "title": "InstrumentUpdate",
+        "type": "object"
+      },
+      "InvestmentGroupOut": {
+        "properties": {
+          "cost": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Cost",
+            "type": "string"
+          },
+          "gain_since_bought": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Gain Since Bought",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "known_value": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Known Value",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "range_fees": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Range Fees",
+            "type": "string"
+          },
+          "range_gain": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Range Gain",
+            "type": "string"
+          },
+          "unknown_cost_count": {
+            "title": "Unknown Cost Count",
+            "type": "integer"
+          },
+          "value": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "cost",
+          "known_value",
+          "gain_since_bought",
+          "unknown_cost_count",
+          "range_gain",
+          "range_fees",
+          "key",
+          "name"
+        ],
+        "title": "InvestmentGroupOut",
+        "type": "object"
+      },
+      "InvestmentHoldingOut": {
+        "description": "A holding at the range's end: average cost, value, and the range's gain. Money gives\nits quantity and fx gain only.",
+        "properties": {
+          "account_id": {
+            "format": "uuid",
+            "title": "Account Id",
+            "type": "string"
+          },
+          "account_name": {
+            "title": "Account Name",
+            "type": "string"
+          },
+          "category": {
+            "enum": [
+              "investment",
+              "fx"
+            ],
+            "title": "Category",
+            "type": "string"
+          },
+          "cost": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost"
+          },
+          "gain_since_bought": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gain Since Bought"
+          },
+          "gain_since_bought_pct": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gain Since Bought Pct"
+          },
+          "instrument_id": {
+            "format": "uuid",
+            "title": "Instrument Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "fiat",
+              "equity",
+              "etf",
+              "fund",
+              "bond",
+              "crypto",
+              "option",
+              "cfd",
+              "other"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "quantity": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Quantity",
+            "type": "string"
+          },
+          "range_fees": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Range Fees",
+            "type": "string"
+          },
+          "range_gain": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Range Gain"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "missing_price",
+              "missing_fx"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          },
+          "unknown_quantity": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Unknown Quantity",
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "account_id",
+          "account_name",
+          "instrument_id",
+          "symbol",
+          "kind",
+          "quantity",
+          "cost",
+          "unknown_quantity",
+          "value",
+          "gain_since_bought",
+          "gain_since_bought_pct",
+          "range_gain",
+          "range_fees",
+          "category",
+          "status"
+        ],
+        "title": "InvestmentHoldingOut",
+        "type": "object"
+      },
+      "InvestmentSaleOut": {
+        "description": "A sale booked in the range, at average cost.",
+        "properties": {
+          "account_id": {
+            "format": "uuid",
+            "title": "Account Id",
+            "type": "string"
+          },
+          "account_name": {
+            "title": "Account Name",
+            "type": "string"
+          },
+          "booking_date": {
+            "format": "date",
+            "title": "Booking Date",
+            "type": "string"
+          },
+          "cost": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost"
+          },
+          "fees": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Fees",
+            "type": "string"
+          },
+          "instrument_id": {
+            "format": "uuid",
+            "title": "Instrument Id",
+            "type": "string"
+          },
+          "proceeds": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proceeds"
+          },
+          "quantity": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Quantity",
+            "type": "string"
+          },
+          "realised": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Realised"
+          },
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          },
+          "transaction_id": {
+            "format": "uuid",
+            "title": "Transaction Id",
+            "type": "string"
+          },
+          "unknown_share": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Unknown Share",
+            "type": "string"
+          }
+        },
+        "required": [
+          "transaction_id",
+          "booking_date",
+          "account_id",
+          "account_name",
+          "instrument_id",
+          "symbol",
+          "quantity",
+          "proceeds",
+          "cost",
+          "realised",
+          "fees",
+          "unknown_share"
+        ],
+        "title": "InvestmentSaleOut",
+        "type": "object"
+      },
+      "InvestmentTotalsOut": {
+        "description": "The holdings' figures added up. Value is all of it; cost, known value and since\nbought are the part of known cost, so known value less cost is since bought. Holdings\nwithout a value or a range gain are left out of those figures (missing_count).",
+        "properties": {
+          "cost": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Cost",
+            "type": "string"
+          },
+          "gain_since_bought": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Gain Since Bought",
+            "type": "string"
+          },
+          "known_value": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Known Value",
+            "type": "string"
+          },
+          "range_fees": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Range Fees",
+            "type": "string"
+          },
+          "range_gain": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Range Gain",
+            "type": "string"
+          },
+          "unknown_cost_count": {
+            "title": "Unknown Cost Count",
+            "type": "integer"
+          },
+          "value": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "cost",
+          "known_value",
+          "gain_since_bought",
+          "unknown_cost_count",
+          "range_gain",
+          "range_fees"
+        ],
+        "title": "InvestmentTotalsOut",
+        "type": "object"
+      },
+      "InvestmentsOut": {
+        "description": "The holdings, the sales and their sums over a range, in the report currency.",
+        "properties": {
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "end": {
+            "format": "date",
+            "title": "End",
+            "type": "string"
+          },
+          "group_by": {
+            "enum": [
+              "account",
+              "kind"
+            ],
+            "title": "Group By",
+            "type": "string"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/InvestmentGroupOut"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
+          "holdings": {
+            "items": {
+              "$ref": "#/components/schemas/InvestmentHoldingOut"
+            },
+            "title": "Holdings",
+            "type": "array"
+          },
+          "missing_count": {
+            "title": "Missing Count",
+            "type": "integer"
+          },
+          "sales": {
+            "items": {
+              "$ref": "#/components/schemas/InvestmentSaleOut"
+            },
+            "title": "Sales",
+            "type": "array"
+          },
+          "start": {
+            "format": "date",
+            "title": "Start",
+            "type": "string"
+          },
+          "total": {
+            "$ref": "#/components/schemas/InvestmentTotalsOut"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "currency",
+          "group_by",
+          "holdings",
+          "sales",
+          "groups",
+          "total",
+          "missing_count"
+        ],
+        "title": "InvestmentsOut",
         "type": "object"
       },
       "JSONValue": {
@@ -4987,6 +5497,39 @@
         "title": "QifProfileConfig",
         "type": "object"
       },
+      "ReconciliationOut": {
+        "description": "What else explains net worth's change over the range: net worth's change is income\nless spending, plus moved in kind, coins spent on non-trade fees and unexplained, less\nnot spending, plus what a missing price or rate leaves out (investment returns \u00a74.6).",
+        "properties": {
+          "moved_in_kind": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Moved In Kind",
+            "type": "string"
+          },
+          "non_trade_coin_fees": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Non Trade Coin Fees",
+            "type": "string"
+          },
+          "not_spending": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Not Spending",
+            "type": "string"
+          },
+          "unexplained": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Unexplained",
+            "type": "string"
+          }
+        },
+        "required": [
+          "moved_in_kind",
+          "non_trade_coin_fees",
+          "unexplained",
+          "not_spending"
+        ],
+        "title": "ReconciliationOut",
+        "type": "object"
+      },
       "ReviewOut": {
         "description": "A value two sources of one event disagree on (design \u00a75.7): open, or resolved by the\nowner taking one of them.",
         "properties": {
@@ -5385,7 +5928,7 @@
         "type": "object"
       },
       "SpendingOut": {
-        "description": "What went out over a range, in the reporting currency.",
+        "description": "What went out over a range, in the report currency.",
         "properties": {
           "bucket": {
             "enum": [
@@ -5402,6 +5945,10 @@
             },
             "title": "Categories",
             "type": "array"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
           },
           "end": {
             "format": "date",
@@ -5448,6 +5995,7 @@
           "start",
           "end",
           "bucket",
+          "currency",
           "total",
           "missing_count",
           "periods",
@@ -7751,7 +8299,7 @@
     },
     "/api/v1/finance/cash-flow": {
       "get": {
-        "description": "Income and spending by period, category and payee, without the accounts left out of\nreports; defaults to the 365 days up to and including today.",
+        "description": "Income and spending by period, category and payee in the currency (an ISO 4217 code;\nthe reporting currency by default), without the accounts left out of reports; defaults\nto the 365 days up to and including today. Income includes the holdings' gains, and the\nreconciliation gives what else explains net worth's change. A day bucket covers at most\n366 days.",
         "operationId": "get_cash_flow",
         "parameters": [
           {
@@ -7801,6 +8349,22 @@
               ],
               "title": "Bucket",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "currency",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Currency"
             }
           }
         ],
@@ -7868,7 +8432,7 @@
     },
     "/api/v1/finance/holdings": {
       "get": {
-        "description": "Holdings valued in the reporting currency, without the accounts left out of reports\nunless `all_accounts`; the date defaults to today.",
+        "description": "Holdings valued in the currency (an ISO 4217 code; the reporting currency by default),\nwithout the accounts left out of reports unless `all_accounts`; the date defaults to\ntoday.",
         "operationId": "get_holdings",
         "parameters": [
           {
@@ -7896,6 +8460,22 @@
               "default": false,
               "title": "All Accounts",
               "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "currency",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Currency"
             }
           }
         ],
@@ -8313,7 +8893,7 @@
     },
     "/api/v1/finance/income": {
       "get": {
-        "description": "What came in by period, category and entry, without the accounts left out of reports;\ndefaults to the 365 days up to and including today. `category` narrows the entries only\n(\"uncategorised\" for none).",
+        "description": "What came in by period, category and entry in the currency (an ISO 4217 code; the\nreporting currency by default), without the accounts left out of reports; defaults to\nthe 365 days up to and including today. The total includes the holdings' gains, listed\napart from the entries. `category` narrows the entries and gains only (\"uncategorised\"\nfor none, \"investment\" or \"fx\" for the gains). A day bucket covers at most 366 days.",
         "operationId": "get_income",
         "parameters": [
           {
@@ -8396,6 +8976,22 @@
                 }
               ],
               "title": "Category"
+            }
+          },
+          {
+            "in": "query",
+            "name": "currency",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Currency"
             }
           }
         ],
@@ -8566,9 +9162,107 @@
         ]
       }
     },
+    "/api/v1/finance/investments": {
+      "get": {
+        "description": "Each holding's quantity, average cost, value, gain since bought and the range's gain\nand fees, grouped by account or instrument kind, and every sale in the range, in the\ncurrency (an ISO 4217 code; the reporting currency by default), without the accounts\nleft out of reports; defaults to the 365 days up to and including today. Accounts in\nsnapshots mode are not listed.",
+        "operationId": "get_investments",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Start"
+            }
+          },
+          {
+            "in": "query",
+            "name": "end",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "End"
+            }
+          },
+          {
+            "in": "query",
+            "name": "currency",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Currency"
+            }
+          },
+          {
+            "in": "query",
+            "name": "group_by",
+            "required": false,
+            "schema": {
+              "default": "account",
+              "enum": [
+                "account",
+                "kind"
+              ],
+              "title": "Group By",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvestmentsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Investments",
+        "tags": [
+          "finance"
+        ]
+      }
+    },
     "/api/v1/finance/net-worth": {
       "get": {
-        "description": "Daily net worth, without the accounts left out of reports; defaults to the 365 days up\nto and including today.",
+        "description": "Daily net worth in the currency (an ISO 4217 code; the reporting currency by default),\nwithout the accounts left out of reports; defaults to the 365 days up to and including\ntoday. With `opening`, the close of the day before the range comes first, from the same\nreading of the ledger (a range's change counts from it); the range alone is bounded.",
         "operationId": "get_net_worth",
         "parameters": [
           {
@@ -8603,6 +9297,32 @@
                 }
               ],
               "title": "End"
+            }
+          },
+          {
+            "in": "query",
+            "name": "currency",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Currency"
+            }
+          },
+          {
+            "in": "query",
+            "name": "opening",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Opening",
+              "type": "boolean"
             }
           }
         ],
@@ -8734,7 +9454,7 @@
     },
     "/api/v1/finance/spending": {
       "get": {
-        "description": "What went out by period, category and entry, without the accounts left out of reports;\ndefaults to the 365 days up to and including today. `category` narrows the entries only\n(\"uncategorised\" for none).",
+        "description": "What went out by period, category and entry in the currency (an ISO 4217 code; the\nreporting currency by default), without the accounts left out of reports; defaults to\nthe 365 days up to and including today. `category` narrows the entries only\n(\"uncategorised\" for none).",
         "operationId": "get_spending",
         "parameters": [
           {
@@ -8817,6 +9537,22 @@
                 }
               ],
               "title": "Category"
+            }
+          },
+          {
+            "in": "query",
+            "name": "currency",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Currency"
             }
           }
         ],

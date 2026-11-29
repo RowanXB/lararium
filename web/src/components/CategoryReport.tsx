@@ -2,15 +2,17 @@ import { X } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { getFinanceSettings, listAccounts, setTransactionCategories } from "../api";
+import { listAccounts, setTransactionCategories } from "../api";
 import { categoryLabel } from "../lib/category";
+import { financeSettingsQuery, useReportCurrency } from "../lib/currency";
 import { errorMessage } from "../lib/errors";
-import { formatMoney, formatQuantity, sumDecimalStrings } from "../lib/format";
+import { formatMoney, formatQuantity, isZeroDecimal, sumDecimalStrings } from "../lib/format";
 import { bucketFor, periodLabel } from "../lib/range";
 import { refreshAfterCategoryWrite } from "../lib/refresh";
 import { CHART } from "../lib/theme";
 import { type Share, ShareChart } from "./charts/ShareChart";
 import { CategoryPicker } from "./CategoryPicker";
+import { CurrencyPicker } from "./CurrencyPicker";
 import { LabelledSelect } from "./LabelledSelect";
 import { choiceFrom, RangePicker, type RangeSearch } from "./RangePicker";
 import { Button } from "./ui/button";
@@ -35,6 +37,17 @@ export type ReportEntry = {
   source_category: string | null;
 };
 
+// A holding's gain over the range (Income only): no transaction, so nothing to categorise.
+export type ReportGain = {
+  account_id: string;
+  account_name: string;
+  instrument_id: string;
+  instrument: string;
+  category: string;
+  amount: string;
+  fees: string;
+};
+
 export type Report<E extends ReportEntry> = {
   total: string;
   missing_count: number;
@@ -43,6 +56,9 @@ export type Report<E extends ReportEntry> = {
   categories: { category: string | null; amount: string }[];
   entries: E[];
   known_categories: string[];
+  gains?: ReportGain[];
+  // The trade fees the gains are net of, positive.
+  fees?: string;
 };
 
 export type ReportQuery = {
@@ -51,6 +67,7 @@ export type ReportQuery = {
   bucket: "day" | "week" | "month";
   account_id?: string;
   category?: string;
+  currency: string;
 };
 
 // The most transactions one category write takes (TransactionCategoriesUpdate in the API).
@@ -277,6 +294,37 @@ function EntriesTable<E extends ReportEntry>({
   );
 }
 
+function GainsTable({ gains, currency }: { gains: ReportGain[]; currency: string }) {
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead>Account</TableHead>
+          <TableHead>Instrument</TableHead>
+          <TableHead>Category</TableHead>
+          <TableHead className="text-right">Amount</TableHead>
+          <TableHead className="text-right">Of which fees</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {gains.map((gain) => (
+          <TableRow key={`${gain.account_id}-${gain.instrument_id}-${gain.category}`}>
+            <TableCell>{gain.account_name}</TableCell>
+            <TableCell>{gain.instrument}</TableCell>
+            <TableCell>{categoryLabel(gain.category)}</TableCell>
+            <TableCell className="text-right tabular-nums">
+              {formatMoney(gain.amount, currency)}
+            </TableCell>
+            <TableCell className="text-right tabular-nums text-muted-foreground">
+              {isZeroDecimal(gain.fees) ? "—" : formatMoney(gain.fees, currency)}
+            </TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
+}
+
 type Props<E extends ReportEntry, R extends Report<E>> = {
   title: string;
   // "income" or "spending": the first part of the report's query key and of its empty text.
@@ -288,8 +336,9 @@ type Props<E extends ReportEntry, R extends Report<E>> = {
   // The categories the pickers offer; by default the report's known ones.
   offered?: (report: R) => string[];
   suggestions?: readonly string[];
-  // The dates a link opened the page on (the Overview's), else the default.
+  // The dates and currency a link opened the page on (the Overview's), else the defaults.
   initialRange?: RangeSearch;
+  initialCurrency?: string;
 };
 
 export function CategoryReport<E extends ReportEntry, R extends Report<E>>({
@@ -302,8 +351,10 @@ export function CategoryReport<E extends ReportEntry, R extends Report<E>>({
   offered,
   suggestions,
   initialRange = {},
+  initialCurrency,
 }: Props<E, R>) {
   const queryClient = useQueryClient();
+  const [currency, setCurrency] = useReportCurrency(initialCurrency);
   const [choice, setChoice] = useState(() => choiceFrom(initialRange));
   const [accountId, setAccountId] = useState(ALL_ACCOUNTS);
   const [category, setCategory] = useState<string | null>(null);
@@ -312,24 +363,24 @@ export function CategoryReport<E extends ReportEntry, R extends Report<E>>({
   const { start, end } = choice.range;
   const bucket = bucketFor(choice.range);
 
-  const settings = useQuery({
-    queryKey: ["finance-settings"],
-    queryFn: async () => (await getFinanceSettings({ throwOnError: true })).data,
-  });
+  // Read for its error: the currency falls back to the setting.
+  const settings = useQuery(financeSettingsQuery);
   const accounts = useQuery({
     queryKey: ["accounts"],
     queryFn: async () => (await listAccounts({ throwOnError: true })).data,
   });
   const report = useQuery({
-    queryKey: [noun, start, end, bucket, accountId, category],
+    queryKey: [noun, currency, start, end, bucket, accountId, category],
     queryFn: () =>
       fetchReport({
         start,
         end,
         bucket,
+        currency: currency!,
         ...(accountId !== ALL_ACCOUNTS && { account_id: accountId }),
         ...(category !== null && { category }),
       }),
+    enabled: currency !== undefined,
   });
 
   const write = useMutation({
@@ -370,8 +421,8 @@ export function CategoryReport<E extends ReportEntry, R extends Report<E>>({
       return next;
     });
 
-  const currency = settings.data?.reporting_currency;
   const data = report.data;
+  const gains = data?.gains ?? [];
   // A refetch can drop rows: only the ones still shown count and are sent.
   const shownIds = useMemo(() => new Set((data?.entries ?? []).map((e) => e.transaction_id)), [data]);
   const chosen = useMemo(() => [...selected].filter((id) => shownIds.has(id)), [selected, shownIds]);
@@ -402,6 +453,7 @@ export function CategoryReport<E extends ReportEntry, R extends Report<E>>({
             options={accountOptions}
             onChange={setAccountId}
           />
+          <CurrencyPicker value={currency} onChange={setCurrency} />
         </div>
       </div>
 
@@ -411,6 +463,9 @@ export function CategoryReport<E extends ReportEntry, R extends Report<E>>({
         <>
           <div className="flex flex-wrap gap-10">
             <Figure label="Total" value={formatMoney(data.total, currency)} />
+            {data.fees !== undefined && !isZeroDecimal(data.fees) && (
+              <Figure label="Fees" value={formatMoney(data.fees, currency)} />
+            )}
             <Figure label="Uncategorised" value={formatMoney(uncategorised, currency)} />
           </div>
           {data.missing_count > 0 && (
@@ -457,53 +512,67 @@ export function CategoryReport<E extends ReportEntry, R extends Report<E>>({
             </Card>
           </div>
 
-          <Card>
-            <CardContent className="space-y-4">
-              {chosen.length > 0 && (
-                <div className="flex flex-wrap items-center gap-3 text-sm">
-                  <span aria-live="polite">{chosen.length} selected</span>
-                  <CategoryPicker
-                    label="Category for selected"
-                    value={bulk}
+          {/* Under a gains-only filter (Investment returns, FX gains) there are no entries. */}
+          {(data.entries.length > 0 || gains.length === 0) && (
+            <Card>
+              <CardContent className="space-y-4">
+                {chosen.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-3 text-sm">
+                    <span aria-live="polite">{chosen.length} selected</span>
+                    <CategoryPicker
+                      label="Category for selected"
+                      value={bulk}
+                      known={known}
+                      suggestions={suggestions}
+                      onChange={setBulk}
+                    />
+                    <Button
+                      size="sm"
+                      disabled={bulk === null || write.isPending}
+                      onClick={() => write.mutate({ ids: chosen, category: bulk, bulk: true })}
+                    >
+                      Apply
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={write.isPending}
+                      onClick={() => write.mutate({ ids: chosen, category: null, bulk: true })}
+                    >
+                      Clear category
+                    </Button>
+                  </div>
+                )}
+                {data.entries.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">{emptyText}</p>
+                ) : (
+                  <EntriesTable
+                    entries={data.entries}
+                    currency={currency}
                     known={known}
                     suggestions={suggestions}
-                    onChange={setBulk}
+                    payeeHeading={payeeHeading}
+                    sourceOf={sourceOf}
+                    noteOf={noteOf}
+                    selected={new Set(chosen)}
+                    onToggle={toggle}
+                    onCategory={(ids, next) => write.mutateAsync({ ids, category: next })}
                   />
-                  <Button
-                    size="sm"
-                    disabled={bulk === null || write.isPending}
-                    onClick={() => write.mutate({ ids: chosen, category: bulk, bulk: true })}
-                  >
-                    Apply
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={write.isPending}
-                    onClick={() => write.mutate({ ids: chosen, category: null, bulk: true })}
-                  >
-                    Clear category
-                  </Button>
-                </div>
-              )}
-              {data.entries.length === 0 ? (
-                <p className="text-sm text-muted-foreground">{emptyText}</p>
-              ) : (
-                <EntriesTable
-                  entries={data.entries}
-                  currency={currency}
-                  known={known}
-                  suggestions={suggestions}
-                  payeeHeading={payeeHeading}
-                  sourceOf={sourceOf}
-                  noteOf={noteOf}
-                  selected={new Set(chosen)}
-                  onToggle={toggle}
-                  onCategory={(ids, next) => write.mutateAsync({ ids, category: next })}
-                />
-              )}
-            </CardContent>
-          </Card>
+                )}
+              </CardContent>
+            </Card>
+          )}
+
+          {gains.length > 0 && (
+            <Card>
+              <CardHeader>
+                <CardTitle>Gains</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <GainsTable gains={gains} currency={currency} />
+              </CardContent>
+            </Card>
+          )}
         </>
       )}
     </div>

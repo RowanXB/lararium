@@ -16,7 +16,8 @@ from lararium.modules.finance.ledger import (
     post_transaction,
 )
 from lararium.modules.finance.owner_categories import set_owner_category
-from lararium.modules.finance.pricing import record_price
+from lararium.modules.finance.pricing import record_fx_rate, record_price
+from lararium.modules.finance.report_currency import report_currency
 from lararium.modules.finance.system_accounts import get_or_create_system_account
 
 from .importing.staging_helpers import isolated_example
@@ -68,7 +69,8 @@ async def test_entries_totals_and_filters(session, run, make_account, post, btc)
 
     report = await income_report(session, START, END)
 
-    assert (report.total, report.missing_count) == (Decimal("2018.50"), 1)
+    # The unpriced reward, and the coin it leaves in the wallet (investment returns §4.2).
+    assert (report.total, report.missing_count) == (Decimal("2018.50"), 2)
     assert [e.booking_date for e in report.entries] == sorted(
         (e.booking_date for e in report.entries), reverse=True
     )
@@ -91,7 +93,7 @@ async def test_entries_totals_and_filters(session, run, make_account, post, btc)
     assert report.known_categories == ["gift"]
 
     by_account = await income_report(session, START, END, account_id=wallet.id)
-    assert (by_account.total, by_account.missing_count) == (Decimal("5"), 1)
+    assert (by_account.total, by_account.missing_count) == (Decimal("5"), 2)
     assert [e.account_name for e in by_account.entries] == ["Exchange", "Exchange"]
 
     only = await income_report(session, START, END, category="interest")
@@ -251,3 +253,22 @@ async def test_agrees_with_cash_flow(session, run, make_account, post, gbp, btc,
             assert {c.category: c.amount for c in report.categories} == {
                 c.category: c.income for c in flow.categories if c.income
             }
+
+
+async def test_report_currency_field(session, run, make_account, post, gbp, usd) -> None:
+    bank = await make_account(name="Bank", balance_mode="transactions")
+    await run(
+        record_fx_rate,
+        base_instrument_id=gbp.id,
+        quote_instrument_id=usd.id,
+        rate=Decimal("1.25"),
+        as_of_date=date(2026, 11, 2),
+    )
+    await post(bank, "8", date(2026, 11, 2), income_kind="interest")
+
+    usd_report = await report_currency(session, "USD")
+    report = await income_report(session, START, END, currency=usd_report)
+
+    assert (report.currency, report.total) == ("USD", Decimal("10"))
+    assert [e.amount for e in report.entries] == [Decimal("10")]
+    assert (await income_report(session, START, END)).currency == "GBP"

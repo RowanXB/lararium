@@ -2,7 +2,7 @@
 
 import { type Client, type ClientMeta, formDataBodySerializer, type Options as Options2, type RequestResult, type TDataShape } from './client';
 import { client } from './client.gen';
-import type { AddAccountIdentifierData, AddAccountIdentifierErrors, AddAccountIdentifierResponses, AuthorizeConnectionData, AuthorizeConnectionErrors, AuthorizeConnectionResponses, CloseAccountData, CloseAccountErrors, CloseAccountResponses, CommitImportData, CommitImportErrors, CommitImportResponses, CreateAccountData, CreateAccountErrors, CreateAccountResponses, CreateBinanceConnectionData, CreateBinanceConnectionErrors, CreateBinanceConnectionResponses, CreateBitcoinConnectionData, CreateBitcoinConnectionErrors, CreateBitcoinConnectionResponses, CreateEtoroConnectionData, CreateEtoroConnectionErrors, CreateEtoroConnectionResponses, CreateIbkrConnectionData, CreateIbkrConnectionErrors, CreateIbkrConnectionResponses, CreateImportProfileData, CreateImportProfileErrors, CreateImportProfileResponses, CreateInstrumentData, CreateInstrumentErrors, CreateInstrumentResponses, CreateMonzoConnectionData, CreateMonzoConnectionErrors, CreateMonzoConnectionResponses, CreateTrading212ConnectionData, CreateTrading212ConnectionErrors, CreateTrading212ConnectionResponses, DisableConnectionData, DisableConnectionErrors, DisableConnectionResponses, DiscardImportData, DiscardImportErrors, DiscardImportResponses, DismissCardMerchantSuggestionData, DismissCardMerchantSuggestionErrors, DismissCardMerchantSuggestionResponses, DismissTransferSuggestionData, DismissTransferSuggestionErrors, DismissTransferSuggestionResponses, GetCashFlowData, GetCashFlowErrors, GetCashFlowResponses, GetFinanceSettingsData, GetFinanceSettingsResponses, GetHoldingsData, GetHoldingsErrors, GetHoldingsResponses, GetImportBatchData, GetImportBatchErrors, GetImportBatchResponses, GetImportCatalogData, GetImportCatalogResponses, GetIncomeData, GetIncomeErrors, GetIncomeResponses, GetNetWorthData, GetNetWorthErrors, GetNetWorthResponses, GetSettingsData, GetSettingsResponses, GetSpendingData, GetSpendingErrors, GetSpendingResponses, HealthData, HealthResponses, ListAccountIdentifiersData, ListAccountIdentifiersErrors, ListAccountIdentifiersResponses, ListAccountsData, ListAccountsResponses, ListAccountTypesData, ListAccountTypesResponses, ListConnectionsData, ListConnectionsResponses, ListImportBatchesData, ListImportBatchesResponses, ListImportProfilesData, ListImportProfilesResponses, ListInstrumentsData, ListInstrumentsErrors, ListInstrumentsResponses, ListSourceReviewsData, ListSourceReviewsErrors, ListSourceReviewsResponses, ListTransactionPairCandidatesData, ListTransactionPairCandidatesErrors, ListTransactionPairCandidatesResponses, ListTransferCandidatesData, ListTransferCandidatesErrors, ListTransferCandidatesResponses, ListTransfersData, ListTransfersErrors, ListTransfersResponses, ListTransferSuggestionsData, ListTransferSuggestionsResponses, MonzoOauthCallbackData, MonzoOauthCallbackErrors, PairTransactionsData, PairTransactionsErrors, PairTransactionsResponses, PairTransferData, PairTransferErrors, PairTransferResponses, PostTransactionData, PostTransactionErrors, PostTransactionResponses, PreviewBitcoinWalletData, PreviewBitcoinWalletErrors, PreviewBitcoinWalletResponses, RecordFxRateData, RecordFxRateErrors, RecordFxRateResponses, RecordPriceData, RecordPriceErrors, RecordPriceResponses, RecordSnapshotData, RecordSnapshotErrors, RecordSnapshotResponses, RegisterCardMerchantData, RegisterCardMerchantErrors, RegisterCardMerchantResponses, RegisterIdentifierHoldersData, RegisterIdentifierHoldersErrors, RegisterIdentifierHoldersResponses, RejectTransferData, RejectTransferErrors, RejectTransferResponses, RemoveAccountIdentifierData, RemoveAccountIdentifierErrors, RemoveAccountIdentifierResponses, RenameAccountData, RenameAccountErrors, RenameAccountResponses, ResolveSourceReviewData, ResolveSourceReviewErrors, ResolveSourceReviewResponses, RollbackImportData, RollbackImportErrors, RollbackImportResponses, SetAccountBalanceModeData, SetAccountBalanceModeErrors, SetAccountBalanceModeResponses, SetAccountReportingData, SetAccountReportingErrors, SetAccountReportingResponses, SetMainAccountData, SetMainAccountErrors, SetMainAccountResponses, SetTransactionCategoriesData, SetTransactionCategoriesErrors, SetTransactionCategoriesResponses, StageImportData, StageImportErrors, StageImportResponses, SyncConnectionNowData, SyncConnectionNowErrors, SyncConnectionNowResponses, UnpairTransferData, UnpairTransferErrors, UnpairTransferResponses, UnrejectTransferData, UnrejectTransferErrors, UnrejectTransferResponses, UpdateBinanceConnectionData, UpdateBinanceConnectionErrors, UpdateBinanceConnectionResponses, UpdateBitcoinGapsData, UpdateBitcoinGapsErrors, UpdateBitcoinGapsResponses, UpdateEtoroConnectionData, UpdateEtoroConnectionErrors, UpdateEtoroConnectionResponses, UpdateFinanceSettingsData, UpdateFinanceSettingsErrors, UpdateFinanceSettingsResponses, UpdateIbkrConnectionData, UpdateIbkrConnectionErrors, UpdateIbkrConnectionResponses, UpdateImportProfileData, UpdateImportProfileErrors, UpdateImportProfileResponses, UpdateInstrumentData, UpdateInstrumentErrors, UpdateInstrumentResponses, UpdateSettingsData, UpdateSettingsErrors, UpdateSettingsResponses, UpdateTrading212ConnectionData, UpdateTrading212ConnectionErrors, UpdateTrading212ConnectionResponses, UploadEtoroStatementData, UploadEtoroStatementErrors, UploadEtoroStatementResponses, UploadIbkrStatementData, UploadIbkrStatementErrors, UploadIbkrStatementResponses, UploadTrading212ExportData, UploadTrading212ExportErrors, UploadTrading212ExportResponses, VoidTransactionData, VoidTransactionErrors, VoidTransactionResponses } from './types.gen';
+import type { AddAccountIdentifierData, AddAccountIdentifierErrors, AddAccountIdentifierResponses, AuthorizeConnectionData, AuthorizeConnectionErrors, AuthorizeConnectionResponses, CloseAccountData, CloseAccountErrors, CloseAccountResponses, CommitImportData, CommitImportErrors, CommitImportResponses, CreateAccountData, CreateAccountErrors, CreateAccountResponses, CreateBinanceConnectionData, CreateBinanceConnectionErrors, CreateBinanceConnectionResponses, CreateBitcoinConnectionData, CreateBitcoinConnectionErrors, CreateBitcoinConnectionResponses, CreateEtoroConnectionData, CreateEtoroConnectionErrors, CreateEtoroConnectionResponses, CreateIbkrConnectionData, CreateIbkrConnectionErrors, CreateIbkrConnectionResponses, CreateImportProfileData, CreateImportProfileErrors, CreateImportProfileResponses, CreateInstrumentData, CreateInstrumentErrors, CreateInstrumentResponses, CreateMonzoConnectionData, CreateMonzoConnectionErrors, CreateMonzoConnectionResponses, CreateTrading212ConnectionData, CreateTrading212ConnectionErrors, CreateTrading212ConnectionResponses, DisableConnectionData, DisableConnectionErrors, DisableConnectionResponses, DiscardImportData, DiscardImportErrors, DiscardImportResponses, DismissCardMerchantSuggestionData, DismissCardMerchantSuggestionErrors, DismissCardMerchantSuggestionResponses, DismissTransferSuggestionData, DismissTransferSuggestionErrors, DismissTransferSuggestionResponses, GetCashFlowData, GetCashFlowErrors, GetCashFlowResponses, GetFinanceSettingsData, GetFinanceSettingsResponses, GetHoldingsData, GetHoldingsErrors, GetHoldingsResponses, GetImportBatchData, GetImportBatchErrors, GetImportBatchResponses, GetImportCatalogData, GetImportCatalogResponses, GetIncomeData, GetIncomeErrors, GetIncomeResponses, GetInvestmentsData, GetInvestmentsErrors, GetInvestmentsResponses, GetNetWorthData, GetNetWorthErrors, GetNetWorthResponses, GetSettingsData, GetSettingsResponses, GetSpendingData, GetSpendingErrors, GetSpendingResponses, HealthData, HealthResponses, ListAccountIdentifiersData, ListAccountIdentifiersErrors, ListAccountIdentifiersResponses, ListAccountsData, ListAccountsResponses, ListAccountTypesData, ListAccountTypesResponses, ListConnectionsData, ListConnectionsResponses, ListImportBatchesData, ListImportBatchesResponses, ListImportProfilesData, ListImportProfilesResponses, ListInstrumentsData, ListInstrumentsErrors, ListInstrumentsResponses, ListSourceReviewsData, ListSourceReviewsErrors, ListSourceReviewsResponses, ListTransactionPairCandidatesData, ListTransactionPairCandidatesErrors, ListTransactionPairCandidatesResponses, ListTransferCandidatesData, ListTransferCandidatesErrors, ListTransferCandidatesResponses, ListTransfersData, ListTransfersErrors, ListTransfersResponses, ListTransferSuggestionsData, ListTransferSuggestionsResponses, MonzoOauthCallbackData, MonzoOauthCallbackErrors, PairTransactionsData, PairTransactionsErrors, PairTransactionsResponses, PairTransferData, PairTransferErrors, PairTransferResponses, PostTransactionData, PostTransactionErrors, PostTransactionResponses, PreviewBitcoinWalletData, PreviewBitcoinWalletErrors, PreviewBitcoinWalletResponses, RecordFxRateData, RecordFxRateErrors, RecordFxRateResponses, RecordPriceData, RecordPriceErrors, RecordPriceResponses, RecordSnapshotData, RecordSnapshotErrors, RecordSnapshotResponses, RegisterCardMerchantData, RegisterCardMerchantErrors, RegisterCardMerchantResponses, RegisterIdentifierHoldersData, RegisterIdentifierHoldersErrors, RegisterIdentifierHoldersResponses, RejectTransferData, RejectTransferErrors, RejectTransferResponses, RemoveAccountIdentifierData, RemoveAccountIdentifierErrors, RemoveAccountIdentifierResponses, RenameAccountData, RenameAccountErrors, RenameAccountResponses, ResolveSourceReviewData, ResolveSourceReviewErrors, ResolveSourceReviewResponses, RollbackImportData, RollbackImportErrors, RollbackImportResponses, SetAccountBalanceModeData, SetAccountBalanceModeErrors, SetAccountBalanceModeResponses, SetAccountReportingData, SetAccountReportingErrors, SetAccountReportingResponses, SetMainAccountData, SetMainAccountErrors, SetMainAccountResponses, SetTransactionCategoriesData, SetTransactionCategoriesErrors, SetTransactionCategoriesResponses, StageImportData, StageImportErrors, StageImportResponses, SyncConnectionNowData, SyncConnectionNowErrors, SyncConnectionNowResponses, UnpairTransferData, UnpairTransferErrors, UnpairTransferResponses, UnrejectTransferData, UnrejectTransferErrors, UnrejectTransferResponses, UpdateBinanceConnectionData, UpdateBinanceConnectionErrors, UpdateBinanceConnectionResponses, UpdateBitcoinGapsData, UpdateBitcoinGapsErrors, UpdateBitcoinGapsResponses, UpdateEtoroConnectionData, UpdateEtoroConnectionErrors, UpdateEtoroConnectionResponses, UpdateFinanceSettingsData, UpdateFinanceSettingsErrors, UpdateFinanceSettingsResponses, UpdateIbkrConnectionData, UpdateIbkrConnectionErrors, UpdateIbkrConnectionResponses, UpdateImportProfileData, UpdateImportProfileErrors, UpdateImportProfileResponses, UpdateInstrumentData, UpdateInstrumentErrors, UpdateInstrumentResponses, UpdateSettingsData, UpdateSettingsErrors, UpdateSettingsResponses, UpdateTrading212ConnectionData, UpdateTrading212ConnectionErrors, UpdateTrading212ConnectionResponses, UploadEtoroStatementData, UploadEtoroStatementErrors, UploadEtoroStatementResponses, UploadIbkrStatementData, UploadIbkrStatementErrors, UploadIbkrStatementResponses, UploadTrading212ExportData, UploadTrading212ExportErrors, UploadTrading212ExportResponses, VoidTransactionData, VoidTransactionErrors, VoidTransactionResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -458,8 +458,11 @@ export const recordSnapshot = <ThrowOnError extends boolean = false>(options: Op
 /**
  * Get Cash Flow
  *
- * Income and spending by period, category and payee, without the accounts left out of
- * reports; defaults to the 365 days up to and including today.
+ * Income and spending by period, category and payee in the currency (an ISO 4217 code;
+ * the reporting currency by default), without the accounts left out of reports; defaults
+ * to the 365 days up to and including today. Income includes the holdings' gains, and the
+ * reconciliation gives what else explains net worth's change. A day bucket covers at most
+ * 366 days.
  */
 export const getCashFlow = <ThrowOnError extends boolean = false>(options?: Options<GetCashFlowData, ThrowOnError>): RequestResult<GetCashFlowResponses, GetCashFlowErrors, ThrowOnError> => (options?.client ?? client).get<GetCashFlowResponses, GetCashFlowErrors, ThrowOnError>({ url: '/api/v1/finance/cash-flow', ...options });
 
@@ -478,8 +481,9 @@ export const recordFxRate = <ThrowOnError extends boolean = false>(options: Opti
 /**
  * Get Holdings
  *
- * Holdings valued in the reporting currency, without the accounts left out of reports
- * unless `all_accounts`; the date defaults to today.
+ * Holdings valued in the currency (an ISO 4217 code; the reporting currency by default),
+ * without the accounts left out of reports unless `all_accounts`; the date defaults to
+ * today.
  */
 export const getHoldings = <ThrowOnError extends boolean = false>(options?: Options<GetHoldingsData, ThrowOnError>): RequestResult<GetHoldingsResponses, GetHoldingsErrors, ThrowOnError> => (options?.client ?? client).get<GetHoldingsResponses, GetHoldingsErrors, ThrowOnError>({ url: '/api/v1/finance/holdings', ...options });
 
@@ -562,9 +566,11 @@ export const rollbackImport = <ThrowOnError extends boolean = false>(options: Op
 /**
  * Get Income
  *
- * What came in by period, category and entry, without the accounts left out of reports;
- * defaults to the 365 days up to and including today. `category` narrows the entries only
- * ("uncategorised" for none).
+ * What came in by period, category and entry in the currency (an ISO 4217 code; the
+ * reporting currency by default), without the accounts left out of reports; defaults to
+ * the 365 days up to and including today. The total includes the holdings' gains, listed
+ * apart from the entries. `category` narrows the entries and gains only ("uncategorised"
+ * for none, "investment" or "fx" for the gains). A day bucket covers at most 366 days.
  */
 export const getIncome = <ThrowOnError extends boolean = false>(options?: Options<GetIncomeData, ThrowOnError>): RequestResult<GetIncomeResponses, GetIncomeErrors, ThrowOnError> => (options?.client ?? client).get<GetIncomeResponses, GetIncomeErrors, ThrowOnError>({ url: '/api/v1/finance/income', ...options });
 
@@ -598,10 +604,23 @@ export const updateInstrument = <ThrowOnError extends boolean = false>(options: 
 });
 
 /**
+ * Get Investments
+ *
+ * Each holding's quantity, average cost, value, gain since bought and the range's gain
+ * and fees, grouped by account or instrument kind, and every sale in the range, in the
+ * currency (an ISO 4217 code; the reporting currency by default), without the accounts
+ * left out of reports; defaults to the 365 days up to and including today. Accounts in
+ * snapshots mode are not listed.
+ */
+export const getInvestments = <ThrowOnError extends boolean = false>(options?: Options<GetInvestmentsData, ThrowOnError>): RequestResult<GetInvestmentsResponses, GetInvestmentsErrors, ThrowOnError> => (options?.client ?? client).get<GetInvestmentsResponses, GetInvestmentsErrors, ThrowOnError>({ url: '/api/v1/finance/investments', ...options });
+
+/**
  * Get Net Worth
  *
- * Daily net worth, without the accounts left out of reports; defaults to the 365 days up
- * to and including today.
+ * Daily net worth in the currency (an ISO 4217 code; the reporting currency by default),
+ * without the accounts left out of reports; defaults to the 365 days up to and including
+ * today. With `opening`, the close of the day before the range comes first, from the same
+ * reading of the ledger (a range's change counts from it); the range alone is bounded.
  */
 export const getNetWorth = <ThrowOnError extends boolean = false>(options?: Options<GetNetWorthData, ThrowOnError>): RequestResult<GetNetWorthResponses, GetNetWorthErrors, ThrowOnError> => (options?.client ?? client).get<GetNetWorthResponses, GetNetWorthErrors, ThrowOnError>({ url: '/api/v1/finance/net-worth', ...options });
 
@@ -637,8 +656,9 @@ export const updateFinanceSettings = <ThrowOnError extends boolean = false>(opti
 /**
  * Get Spending
  *
- * What went out by period, category and entry, without the accounts left out of reports;
- * defaults to the 365 days up to and including today. `category` narrows the entries only
+ * What went out by period, category and entry in the currency (an ISO 4217 code; the
+ * reporting currency by default), without the accounts left out of reports; defaults to
+ * the 365 days up to and including today. `category` narrows the entries only
  * ("uncategorised" for none).
  */
 export const getSpending = <ThrowOnError extends boolean = false>(options?: Options<GetSpendingData, ThrowOnError>): RequestResult<GetSpendingResponses, GetSpendingErrors, ThrowOnError> => (options?.client ?? client).get<GetSpendingResponses, GetSpendingErrors, ThrowOnError>({ url: '/api/v1/finance/spending', ...options });

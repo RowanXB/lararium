@@ -26,6 +26,7 @@ from lararium.core.connections import (
 )
 from lararium.core.connectors import SyncContext
 from lararium.modules.finance.accounts import create_account
+from lararium.modules.finance.cashflow import cash_flow
 from lararium.modules.finance.errors import FinanceValidationError
 from lararium.modules.finance.etoro import sync as etoro_sync
 from lararium.modules.finance.etoro.fields import ENDPOINTS
@@ -52,9 +53,11 @@ from lararium.modules.finance.ledger import (
 from lararium.modules.finance.pricing import record_price
 from lararium.modules.finance.readonly_http import loads_decimal, record_json
 from lararium.modules.finance.report_sightings import record_sighting
+from lararium.modules.finance.snapshots import record_snapshot
 from lararium.modules.finance.system_accounts import system_account_ids
 from lararium.modules.finance.transfers import heal_transfers, list_transfers, transfer_contra
 from lararium.modules.finance.transfers.contra import eligible_records
+from lararium.modules.finance.valuation import net_worth_series
 from tests.finance.trading212.fixtures import isin
 
 from .fixtures import (
@@ -890,20 +893,84 @@ async def test_internal_transfer_names_trading(session, ledger) -> None:
     assert tx.bank_transfer is False
 
 
-async def test_internal_transfer_with_moneyfarm_or_unknown(session, ledger) -> None:
-    moneyfarm = cash_item("80000031", "70.00") | {
-        "counterparty": {"name": "MoneyFarm Stocks ISA", "type": "internal_account"}
-    }
+async def test_internal_transfer_with_unknown_stays_on_unassigned(session, ledger) -> None:
     unknown = cash_item("80000032", "5.00") | {
         "counterparty": {"name": "Somewhere Else", "type": "internal_account"}
     }
-    report = await ledger.normalize(
-        BALANCES, ("cash_transactions", moneyfarm), ("cash_transactions", unknown)
-    )
-    for key in ("cash:80000031", "cash:80000032"):
-        assert (await _postings(session, key))[1][0] == "Unassigned"
-        assert (await _transaction(session, key)).counterparty_identifier_id is None
+    report = await ledger.normalize(BALANCES, ("cash_transactions", unknown))
+    assert (await _postings(session, "cash:80000032"))[1][0] == "Unassigned"
+    assert (await _transaction(session, "cash:80000032")).counterparty_identifier_id is None
     assert report.flagged == {"an internal transfer names no account Lararium knows"}
+
+
+def _to_moneyfarm(item_id: str, amount: str, direction: str) -> dict[str, Any]:
+    return cash_item(item_id, amount) | {
+        "direction": direction,
+        "counterparty": {"name": "MoneyFarm Stocks ISA", "type": "internal_account"},
+    }
+
+
+async def test_moneyfarm_transfer_posts_on_moneyfarm(session, run, ledger) -> None:
+    await ledger.normalize(
+        BALANCES,
+        ("cash_transactions", _to_moneyfarm("80000031", "500.00", "debit")),
+        ("cash_transactions", _to_moneyfarm("80000033", "120.00", "credit")),
+    )
+    assert await _postings(session, "cash:80000031") == [
+        (MONEY, "GBP", Decimal("-500.00"), None, None, None, None, False),
+        ("MoneyFarm ISA", "GBP", Decimal("500.00"), None, None, None, None, False),
+    ]
+    # A transfer from MoneyFarm posts in reverse.
+    assert await _postings(session, "cash:80000033") == [
+        (MONEY, "GBP", Decimal("120.00"), None, None, None, None, False),
+        ("MoneyFarm ISA", "GBP", Decimal("-120.00"), None, None, None, None, False),
+    ]
+    report = await ledger.again()
+    assert report.flagged == set()
+    # Both sides are the owner's: no spending or income, and net worth does not move once
+    # MoneyFarm's snapshot (which rules its value) shows the £500 and £120 net arrival.
+    farm = (
+        await session.execute(text("select id from finance.accounts where name = 'MoneyFarm ISA'"))
+    ).scalar_one()
+    gbp = await get_currency(session, "GBP")
+    await record_snapshot(
+        CommandContext(session, CONNECTOR, uuid.uuid4()),
+        account_id=farm,
+        instrument_id=gbp.id,
+        quantity=Decimal("380.00"),
+        as_of=datetime(2026, 6, 1, 23, 0, tzinfo=UTC),
+        as_of_date=date(2026, 6, 1),
+    )
+    flow = await cash_flow(session, date(2026, 6, 1), date(2026, 6, 1))
+    assert (flow.spending, flow.income) == (0, 0)
+    series = await net_worth_series(session, date(2026, 5, 31), date(2026, 6, 1))
+    assert [point.value for point in series] == [Decimal(0), Decimal(0)]
+
+
+async def test_moneyfarm_transfer_without_account_flagged(session, ledger) -> None:
+    balances = balances_body()
+    balances["balances"] = [b for b in balances["balances"] if b["accountType"] != "MoneyFarm"]
+    item = _to_moneyfarm("80000034", "70.00", "debit")
+    report = await ledger.normalize(("balances", balances), ("cash_transactions", item))
+    assert (await _postings(session, "cash:80000034"))[1][0] == "Unassigned"
+    assert report.flagged == {"an internal transfer names no account Lararium knows"}
+
+
+async def test_normalizer_version_replays(session, ledger) -> None:
+    item = _to_moneyfarm("80000035", "60.00", "debit")
+    # Posted by the version before this one: the balances did not yet list MoneyFarm.
+    without = balances_body()
+    without["balances"] = [b for b in without["balances"] if b["accountType"] != "MoneyFarm"]
+    await ledger.normalize(("balances", without), ("cash_transactions", item))
+    assert (await _postings(session, "cash:80000035"))[1][0] == "Unassigned"
+    await ledger.normalize(BALANCES)
+    await update_config(
+        CommandContext(session, CONNECTOR, uuid.uuid4()),
+        ledger.connection.id,
+        {"normalizer_version": "etoro-norm-6"},
+    )
+    await normalize(await ledger.context(), [])
+    assert (await _postings(session, "cash:80000035"))[1][0] == "MoneyFarm ISA"
 
 
 async def test_pending_cash_row_not_posted(session, ledger) -> None:
