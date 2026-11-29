@@ -135,7 +135,8 @@ it("shows net worth, its change, and warns about missing prices", async () => {
 });
 
 it("warns when earlier days in the chart are incomplete although the latest is not", async () => {
-  mockNetWorth({ day: "2026-11-09", value: "900.00", missing_count: 1 }, [
+  mockNetWorth({ day: "2026-11-08", value: "900.00", missing_count: 0 }, [
+    { day: "2026-11-09", value: "900.00", missing_count: 1 },
     { day: "2026-11-10", value: "900.00", missing_count: 1 },
     { day: "2026-11-11", value: "1500.00", missing_count: 0 },
   ]);
@@ -146,6 +147,40 @@ it("warns when earlier days in the chart are incomplete although the latest is n
       "2 earlier days in the chart leave out items missing a price or FX rate (marked in amber)",
     ),
   ).toBeInTheDocument();
+});
+
+it("says when the close the change is counted from is incomplete", async () => {
+  mockNetWorth({ day: "2026-11-10", value: "900.00", missing_count: 1 }, [
+    { day: "2026-11-11", value: "1500.00", missing_count: 0 },
+  ]);
+  renderPage();
+
+  expect(
+    await screen.findByText(
+      "The close before the range, which the change is counted from, leaves out items missing a price or FX rate",
+    ),
+  ).toBeInTheDocument();
+  // It is not a day in the chart.
+  expect(screen.queryByText(/earlier days? in the chart/)).not.toBeInTheDocument();
+});
+
+it("reads the close before the range again with the series", async () => {
+  // A day before the range is back-filled, so every close from then on is £1,000 higher: a
+  // change of the range's end alone must not count it.
+  const user = userEvent.setup();
+  renderPage();
+  await user.click(await screen.findByRole("button", { name: "Custom" }));
+  fireEvent.change(screen.getByLabelText("From"), { target: { value: "2026-10-01" } });
+  fireEvent.change(screen.getByLabelText("to"), { target: { value: "2026-10-31" } });
+  expect(await screen.findByText(/£600\.00 since/)).toBeInTheDocument();
+
+  mockNetWorth({ day: "2026-09-30", value: "1900.00", missing_count: 0 }, [
+    { day: "2026-11-15", value: "2500.00", missing_count: 0 },
+  ]);
+  fireEvent.change(screen.getByLabelText("to"), { target: { value: "2026-11-15" } });
+
+  expect(await screen.findByText("£2,500.00", { selector: "p.text-4xl" })).toBeInTheDocument();
+  expect(screen.getByText(/£600\.00 since/)).toBeInTheDocument();
 });
 
 it("shows income, spending and what is left, by category and payee", async () => {

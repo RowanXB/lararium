@@ -64,6 +64,10 @@ function earlierIncompleteMessage(days: number): string {
     : `${days} earlier days in the chart leave out items missing a price or FX rate (marked in amber)`;
 }
 
+// The close the change is counted from is the day before the chart's first.
+const OPENED_INCOMPLETE =
+  "The close before the range, which the change is counted from, leaves out items missing a price or FX rate";
+
 // Payments without an FX rate, and holdings whose gain has no price or rate.
 function missingFlowMessage(count: number): string {
   return count === 1
@@ -267,20 +271,19 @@ export function OverviewPage({ initialCurrency }: { initialCurrency?: string } =
     queryKey: ["transfers"],
     queryFn: async () => (await listTransfers({ throwOnError: true })).data,
   });
-  // The close before the range, which its change and the cash flow's reconciliation start
-  // from: asked for on its own, so the range keeps the series' longest length.
+  // The range's series with the close before it, which its change and the cash flow's
+  // reconciliation start from: one entry, so the two are always read together, and the close
+  // asked for on its own, so the range keeps the series' longest length.
   const opensOn = dayBefore(start);
-  const opening = useQuery({
-    queryKey: ["net-worth", currency, opensOn, opensOn],
-    queryFn: async () =>
-      (await getNetWorth({ query: { start: opensOn, end: opensOn, currency }, throwOnError: true }))
-        .data,
-    enabled: ready,
-  });
   const netWorth = useQuery({
-    queryKey: ["net-worth", currency, start, end],
-    queryFn: async () =>
-      (await getNetWorth({ query: { start, end, currency }, throwOnError: true })).data,
+    queryKey: ["net-worth", currency, start, end, "with-opening"],
+    queryFn: async () => {
+      const [opening, series] = await Promise.all([
+        getNetWorth({ query: { start: opensOn, end: opensOn, currency }, throwOnError: true }),
+        getNetWorth({ query: { start, end, currency }, throwOnError: true }),
+      ]);
+      return { opened: opening.data[0], points: series.data };
+    },
     enabled: ready,
   });
   const holdings = useQuery({
@@ -296,19 +299,17 @@ export function OverviewPage({ initialCurrency }: { initialCurrency?: string } =
     enabled: ready,
   });
 
-  // The series has every day of the range; the close before it is the first earlier day.
-  const points = netWorth.data ?? [];
-  const opened = opening.data?.[0];
+  // The series has every day of the range, the chart's; the close before it is not drawn.
+  const points = netWorth.data?.points ?? [];
+  const opened = netWorth.data?.opened;
   const latest = points.at(-1);
-  const earlierIncomplete = [...(opening.data ?? []), ...points.slice(0, -1)].filter(
-    (p) => p.missing_count > 0,
-  ).length;
+  const earlierIncomplete = points.slice(0, -1).filter((p) => p.missing_count > 0).length;
   const change = latest && opened ? subtractDecimalStrings(latest.value, opened.value) : null;
+  const openedIncomplete = change !== null && (opened?.missing_count ?? 0) > 0;
   const flow = cashFlow.data;
   const error =
     settings.error ??
     accounts.error ??
-    opening.error ??
     netWorth.error ??
     holdings.error ??
     cashFlow.error;
@@ -371,10 +372,11 @@ export function OverviewPage({ initialCurrency }: { initialCurrency?: string } =
           <CardDescription>Net worth on {dayLabel(end)}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          {latest && (latest.missing_count > 0 || earlierIncomplete > 0) && (
+          {latest && (latest.missing_count > 0 || earlierIncomplete > 0 || openedIncomplete) && (
             <Notice>
               {latest.missing_count > 0 && <p>{missingMessage(latest.missing_count)}</p>}
               {earlierIncomplete > 0 && <p>{earlierIncompleteMessage(earlierIncomplete)}</p>}
+              {openedIncomplete && <p>{OPENED_INCOMPLETE}</p>}
             </Notice>
           )}
           {currency && latest ? (
