@@ -38,17 +38,18 @@ A hybrid account's snapshot drift (a drift leg, holding_events) is replayed in b
 as an arrival or a departure in kind: what it adds is of unknown cost, what it removes takes
 average cost from the known and unknown parts in proportion, with no sale. A snapshot that
 counted a posting booked on a later day (it absorbed it) has a leg on that day taking the
-count back, and each leg is replayed on its own day, so a sale between the two sees what the
-snapshot showed. The postings it counted occurred by the snapshot's moment, one at that very
-moment included, so on their booking day, as on the snapshot's own day, they come before the
-snapshot's step and the rest of the day after it. A snapshot's split of its own day's drift
-into what it counted early and the rest does not depend on the range's end: a leg booked
-after it is not replayed but still splits the drift. A buy counted early arrives of unknown
-cost on the snapshot's day; on the buy's day, at the snapshot's moment (right after the
-buy), that quantity leaves, its unknown part first, so the bought shares keep the buy's
-cost. A sale counted early departs at average cost on the snapshot's day; on the sale's day,
-before its postings, that piece comes back for the sale to take. Arrivals are replayed
-before departures on the snapshot's day.
+count back, and each leg is replayed on its own day. The postings it counted occurred by the
+snapshot's moment, one at that very moment included, so on their booking day, as on the
+snapshot's own day, they come before the snapshot's step and the rest of the day after it. A
+snapshot's split of its own day's drift into what it counted early and the rest does not
+depend on the range's end: a leg booked after it is not replayed but still splits the drift.
+A buy counted early arrives of unknown cost on the snapshot's day, so a sale in between can
+take it; on the buy's day, at the snapshot's moment (right after the buy), that quantity
+leaves, its unknown part first, so the bought shares keep the buy's cost. A sale counted
+early leaves the pool as it is: under average cost, taking it out early would change the
+average the trades in between take. Only a pool as it stands before the sale is booked
+leaves that quantity out, at average cost, as the snapshot shows the holding. Arrivals are
+replayed before departures on the snapshot's day.
 """
 
 from collections import defaultdict
@@ -67,12 +68,10 @@ _UNIT = Decimal(1).scaleb(-REPORT_PLACES)
 _QUANTUM = Decimal(1).scaleb(-18)
 _PRECISION = 100
 _ZERO = Decimal(0)
-# A step's place on its day: before the day's transactions, or among them in booking order.
-_BEFORE, _AMONG = 0, 1
 # At one moment, a transaction comes before a snapshot's step: the snapshot counted it.
 _POSTED, _SNAPSHOT = 0, 1
 
-type _Step = tuple[tuple[date, int, datetime, int, UUID, int], Callable[[], None]]
+type _Step = tuple[tuple[date, datetime, int, UUID, int], Callable[[], None]]
 
 
 @dataclass(frozen=True)
@@ -177,13 +176,14 @@ def replay(
             else:
                 steps.append(
                     (
-                        (txn.day, _AMONG, txn.occurred_at, _POSTED, txn.id, 0),
+                        (txn.day, txn.occurred_at, _POSTED, txn.id, 0),
                         lambda txn=txn: replayer.run(txn),
                     )
                 )
         for (day, *_), step in sorted(steps, key=lambda s: s[0]):
             if end is None or day <= end:
                 step()
+        replayer.leave_pending()
         pools = {
             key: Pool(pool.quantity, pool.unknown, pool.cost)
             for key, pool in replayer.pools.items()
@@ -196,8 +196,8 @@ class _Replay:
         self.report = report_currency_id
         self.pools: defaultdict[HoldingKey, _Pool] = defaultdict(_Pool)
         self.sales: list[Sale] = []
-        # What a snapshot's day took of a sale it counted early, by (snapshot, leg position).
-        self.counted: dict[tuple[UUID, int], _Piece] = {}
+        # The quantity of the sales a snapshot counted early, until they are booked.
+        self.pending: defaultdict[HoldingKey, Decimal] = defaultdict(Decimal)
 
     def run(self, txn: Txn) -> None:
         values = leg_values(txn, self.report)
@@ -249,51 +249,55 @@ class _Replay:
 
     def drift_steps(self, txn: Txn) -> list[_Step]:
         """A snapshot's steps: its own day's, and one on each later day a posting it counted
-        early is booked: for a sale before that day's transactions, for a buy at the
-        snapshot's moment, after the postings it counted (they occurred by then)."""
+        early is booked, at the snapshot's moment: after the postings it counted (they
+        occurred by then)."""
         later = [leg for leg in txn.legs if _pooled(leg) and leg.day > txn.day]
         steps: list[_Step] = [
             (
-                (txn.day, _AMONG, txn.occurred_at, _SNAPSHOT, txn.id, 0),
+                (txn.day, txn.occurred_at, _SNAPSHOT, txn.id, 0),
                 lambda: self._snapshot(txn, later),
             )
         ]
         for n, leg in enumerate(later, 1):
-            rank = _BEFORE if leg.quantity > 0 else _AMONG
             steps.append(
                 (
-                    (leg.day, rank, txn.occurred_at, _SNAPSHOT, txn.id, n),
-                    lambda leg=leg: self._absorbed(txn, leg),
+                    (leg.day, txn.occurred_at, _SNAPSHOT, txn.id, n),
+                    lambda leg=leg: self._absorbed(leg),
                 )
             )
         return steps
 
     def _snapshot(self, txn: Txn, later: list[Leg]) -> None:
-        """The snapshot's day: its drift less what it counted early, in kind, and each early
-        count (minus a later leg): a buy's arrives of unknown cost, a sale's departs at
-        average cost and its piece is kept for the sale's day. Arrivals first."""
+        """The snapshot's day: its drift less what it counted early, in kind (arrivals
+        first), and each early count (minus a later leg): a buy's arrives of unknown cost; a
+        sale's is pending, the pool kept as it is for the sale to take its cost as it would
+        with no snapshot."""
         genuine: defaultdict[HoldingKey, Decimal] = defaultdict(Decimal)
         for leg in txn.legs:
             if _pooled(leg):
                 genuine[_key(leg)] += leg.quantity
-        moves: list[tuple[HoldingKey, Decimal, Leg | None]] = [
-            (held, quantity, None) for held, quantity in genuine.items()
-        ]
-        moves += [(_key(leg), -leg.quantity, leg) for leg in later]
-        for held, quantity, leg in sorted(moves, key=lambda move: move[1] < 0):
-            if quantity > 0:
-                self.in_kind(held, quantity)
-            elif quantity < 0:
-                piece = self._depart(held, -quantity)
-                if leg is not None:
-                    self.counted[txn.id, leg.position] = piece
+        moves = list(genuine.items())
+        for leg in later:
+            if leg.quantity > 0:
+                self.pending[_key(leg)] += leg.quantity
+            else:
+                moves.append((_key(leg), -leg.quantity))
+        for held, quantity in sorted(moves, key=lambda move: move[1] < 0):
+            self.in_kind(held, quantity)
 
-    def _absorbed(self, txn: Txn, leg: Leg) -> None:
+    def leave_pending(self) -> None:
+        """A sale counted early and not booked yet is not in the holding: it leaves at average
+        cost."""
+        for held, quantity in self.pending.items():
+            if quantity:
+                self._depart(held, quantity)
+
+    def _absorbed(self, leg: Leg) -> None:
         """The day a posting the snapshot counted early is booked: the count is taken back.
-        A sale's piece comes back; a buy's quantity leaves, its unknown part first."""
+        A sale's is no longer pending; a buy's quantity leaves, its unknown part first."""
         held = _key(leg)
         if leg.quantity > 0:
-            self._arrive(held, self.counted.pop((txn.id, leg.position)))
+            self.pending[held] -= leg.quantity
             return
         pool = self.pools[held]
         unknown = _ZERO

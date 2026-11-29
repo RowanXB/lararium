@@ -4,7 +4,7 @@ from itertools import pairwise
 from zoneinfo import ZoneInfo
 
 import pytest
-from hypothesis import assume, given, settings
+from hypothesis import assume, example, given, settings
 from hypothesis import strategies as st
 from sqlalchemy import insert, text
 
@@ -911,12 +911,19 @@ def counted_trades(draw):
 
 @settings(max_examples=40)
 @given(story=counted_trades())
+# A sale counted early, with a buy and a sale in between (review of PR 59, round 4).
+@example(
+    story=(
+        [((0, 9), 0, 10, 10), ((1, 9), 2, -5, 12), ((2, 9), 0, 5, 30), ((2, 10), 0, -5, 20)],
+        [(1, 18)],
+    )
+)
 async def test_snapshots_of_the_true_balance_change_no_cost(
     session, run, make_account, stock, usd, story
 ):
     """Snapshots that show what the account held at their moment only count sales early:
     every sale's cost and the pool are those of the same trades with no snapshots, however
-    many snapshots counted a sale (review of PR 59, round 3)."""
+    many snapshots counted a sale (review of PR 59, rounds 3 and 4)."""
     trades, snapshot_moments = story
     timed = [
         (

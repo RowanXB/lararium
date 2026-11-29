@@ -755,9 +755,9 @@ def test_split_of_a_snapshot_day_does_not_depend_on_the_end():
 
 
 def test_drift_of_an_absorbed_sale():
-    """A snapshot that counted a sale before the sale was booked: the early count departs at
-    average cost, and comes back on the sale's day before the sale, which then sells 12 of
-    15 at a cost of 120."""
+    """A snapshot that counted a sale before the sale was booked leaves the pool as it is:
+    the sale sells 12 of 15 at a cost of 120; a pool before the sale is booked leaves the 12
+    out at average cost, as the snapshot shows the holding."""
     prices = Prices(GBP, {ACME: Decimal(12)})
     snapped, booked = DAY + timedelta(days=9), DAY + timedelta(days=11)
     opened = txn(
@@ -789,6 +789,43 @@ def test_drift_of_an_absorbed_sale():
         )
     ]
     assert pools[key(HYBRID, ACME)] == Pool(Decimal(3), ZERO, Decimal(30))
+    pools, _ = replay([opened, drift, sold], GBP, snapped)
+    assert pools[key(HYBRID, ACME)] == Pool(Decimal(3), ZERO, Decimal(30))
+
+
+def test_sale_counted_early_leaves_the_average_of_trades_in_between():
+    """10 held at 100, a sale of 5 a snapshot counted two days before it is booked, and a buy
+    of 5 at 30 and a sale of 5 in between: each sale costs what it would with no snapshot,
+    since taking the 5 out early would change the average the sale in between takes (review
+    of PR 59, round 4)."""
+    prices = Prices(GBP, {ACME: Decimal(20)})
+    snapped, between, booked = (DAY + timedelta(days=n) for n in (1, 2, 3))
+    opened = txn(
+        DAY, P(HYBRID, ACME, 10, unit=10, unit_in=GBP), P(HYBRID, GBP, -100), prices=prices
+    )
+    drift = txn(
+        snapped,
+        P(HYBRID, ACME, -5, drift=True),
+        P(HYBRID, ACME, 5, day=booked, drift=True),
+        prices=prices,
+    )
+    trades = [
+        txn(between, P(HYBRID, ACME, 5, unit=30, unit_in=GBP), P(HYBRID, GBP, -150), prices=prices),
+        txn(between, P(HYBRID, ACME, -5, unit=20, unit_in=GBP), P(HYBRID, GBP, 100), prices=prices),
+        absorbed(
+            txn(
+                booked,
+                P(HYBRID, ACME, -5, unit=20, unit_in=GBP),
+                P(HYBRID, GBP, 100),
+                prices=prices,
+            ),
+            drift,
+        ),
+    ]
+
+    with_snapshot = replay([opened, drift, *trades], GBP)
+    assert with_snapshot == replay([opened, *trades], GBP)
+    assert [round(sale.cost or ZERO, 2) for sale in with_snapshot[1]] == [Decimal("83.33")] * 2
 
 
 def test_drift_of_an_absorbed_buy_then_a_sale_that_day():
