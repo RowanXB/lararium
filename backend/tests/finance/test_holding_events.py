@@ -270,9 +270,10 @@ async def test_flags_are_the_flow_sql(
     session, run, make_account, broker, unassigned, stock, usd, gbp
 ) -> None:
     """A leg is a flow's exactly when cashflow.flows returns its posting: a trade's fee
-    mirror is none, a conversion's is one, In transit on a transfer to a hidden account is
-    one, and a hidden account's posting to In transit with no transfer naming it is none
-    (its transaction is wholly on the hidden side)."""
+    mirror is none but a rounding posting after it is one, a conversion's mirror is one, In
+    transit on a transfer to a hidden account is one, and a hidden account's posting to In
+    transit with no transfer naming it is none (its transaction is wholly on the hidden
+    side)."""
     in_transit = await run(get_or_create_system_account, "in_transit")
     pension = await make_account(name="Pension", balance_mode="transactions")
     day = date(2026, 11, 6)
@@ -284,9 +285,11 @@ async def test_flags_are_the_flow_sql(
                 broker.id, stock.id, Decimal("3"), cost_per_unit=Decimal("20"),
                 cost_instrument_id=usd.id,
             ),
-            PostingInput(broker.id, usd.id, Decimal("-60")),
+            PostingInput(broker.id, usd.id, Decimal("-60.15")),
             PostingInput(broker.id, usd.id, Decimal("-1"), is_fee=True),
             PostingInput(unassigned, usd.id, Decimal("1")),
+            # IBKR's rounding after the fees, on Unassigned too: no mirror, a flow.
+            PostingInput(unassigned, usd.id, Decimal("0.15"), memo="rounding"),
         ],
     )  # fmt: skip
     conversion = await _post(
@@ -348,6 +351,7 @@ async def test_flags_are_the_flow_sql(
         (False, False, True),
         (False, False, True),
         (False, True, True),
+        (True, False, True),
     ]
     assert [(leg.flow, leg.fee_mirror) for leg in legs[conversion.id]][3] == (True, True)
     assert [(leg.side, leg.flow) for leg in legs[sent.id]] == [

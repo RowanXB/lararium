@@ -119,13 +119,30 @@ CORPORATE_ACTION_SQL = (
 
 # The posting `p` is the mirror of a fee of its transaction `t`. A connector writes each fee
 # (`is_fee`) on the account and then, after the fees, one posting per instrument on Unassigned
-# against them (`_fees` in the ibkr and trading212 records, `fees` in binance's). So a posting
-# that is no fee, in the instrument of a fee on another account positioned before it, is one.
+# against their total (`_fees` in the ibkr and trading212 records, `fees` in binance's); other
+# postings may follow, as IBKR's rounding does. So the mirror is the first posting after the
+# fees in their instrument, off their account, that is no fee and is minus their total.
 FEE_MIRROR_SQL = """(
-    not p.is_fee and exists (
+    not p.is_fee
+    and p.quantity = -(
+      select coalesce(sum(fp.quantity), 0) from finance.postings fp
+      where fp.transaction_id = t.id and fp.is_fee and fp.instrument_id = p.instrument_id
+    )
+    and not exists (
       select 1 from finance.postings fp
       where fp.transaction_id = t.id and fp.is_fee and fp.instrument_id = p.instrument_id
-        and fp.account_id <> p.account_id and fp.position < p.position
+        and (fp.account_id = p.account_id or fp.position > p.position)
+    )
+    and not exists (
+      select 1 from finance.postings mp
+      where mp.transaction_id = t.id and not mp.is_fee and mp.instrument_id = p.instrument_id
+        and mp.account_id = p.account_id and mp.quantity = p.quantity
+        and mp.position < p.position
+        and not exists (
+          select 1 from finance.postings fp
+          where fp.transaction_id = t.id and fp.is_fee and fp.instrument_id = p.instrument_id
+            and fp.position > mp.position
+        )
     )
 )"""
 
