@@ -28,6 +28,7 @@ import {
 } from "../components/ui/table";
 import { categoryLabel } from "../lib/category";
 import { financeSettingsQuery, useReportCurrency } from "../lib/currency";
+import { dayBefore } from "../lib/dates";
 import { errorMessage } from "../lib/errors";
 import {
   formatMoney,
@@ -266,10 +267,13 @@ export function OverviewPage({ initialCurrency }: { initialCurrency?: string } =
     queryKey: ["transfers"],
     queryFn: async () => (await listTransfers({ throwOnError: true })).data,
   });
+  // From the close before the range, which its change and the cash flow's reconciliation
+  // start from; the chart shows the range's own days.
+  const opensOn = dayBefore(start);
   const netWorth = useQuery({
-    queryKey: ["net-worth", currency, start, end],
+    queryKey: ["net-worth", currency, opensOn, end],
     queryFn: async () =>
-      (await getNetWorth({ query: { start, end, currency }, throwOnError: true })).data,
+      (await getNetWorth({ query: { start: opensOn, end, currency }, throwOnError: true })).data,
     enabled: ready,
   });
   const holdings = useQuery({
@@ -285,10 +289,12 @@ export function OverviewPage({ initialCurrency }: { initialCurrency?: string } =
     enabled: ready,
   });
 
-  const points = netWorth.data ?? [];
+  // The series has every day, the one before the range first.
+  const series = netWorth.data ?? [];
+  const [opening, ...points] = series;
   const latest = points.at(-1);
-  const earlierIncomplete = points.slice(0, -1).filter((p) => p.missing_count > 0).length;
-  const change = latest && points.length > 1 ? subtractDecimalStrings(latest.value, points[0].value) : null;
+  const earlierIncomplete = series.slice(0, -1).filter((p) => p.missing_count > 0).length;
+  const change = latest && opening ? subtractDecimalStrings(latest.value, opening.value) : null;
   const flow = cashFlow.data;
   const error =
     settings.error ?? accounts.error ?? netWorth.error ?? holdings.error ?? cashFlow.error;

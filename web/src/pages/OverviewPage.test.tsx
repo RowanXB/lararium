@@ -12,6 +12,7 @@ import {
   listInstruments,
   listTransfers,
 } from "../api";
+import { dayBefore } from "../lib/dates";
 import { CHART } from "../lib/theme";
 import { presetRange } from "../lib/range";
 import { OverviewPage } from "./OverviewPage";
@@ -95,8 +96,12 @@ beforeEach(() => {
   vi.mocked(listTransfers).mockResolvedValue({ data: [] } as never);
   vi.mocked(listInstruments).mockResolvedValue({
     data: [
-      { id: "i1", symbol: "GBP", name: "Pound sterling", kind: "fiat", hidden: false },
-      { id: "i2", symbol: "USD", name: "US dollar", kind: "fiat", hidden: false },
+      { id: "i1", symbol: "GBP", name: "Pound sterling", kind: "fiat", hidden: false,
+        identifiers: [{ scheme: "iso4217", value: "GBP" }] },
+      { id: "i2", symbol: "USD", name: "US dollar", kind: "fiat", hidden: false,
+        identifiers: [{ scheme: "iso4217", value: "USD" }] },
+      { id: "i4", symbol: "EUR", name: "Euro", kind: "fiat", hidden: false,
+        identifiers: [{ scheme: "iso4217", value: "EUR" }] },
       { id: "i3", symbol: "VWRL", name: "A world fund", kind: "etf", hidden: false },
     ],
   } as never);
@@ -201,8 +206,9 @@ it("asks for everything over the chosen preset", async () => {
       expect.objectContaining({ query: { ...range, bucket: "month", currency: "GBP" } }),
     ),
   );
+  // From the close before the range, as the cash flow's reconciliation is.
   expect(getNetWorth).toHaveBeenLastCalledWith(
-    expect.objectContaining({ query: { ...range, currency: "GBP" } }),
+    expect.objectContaining({ query: { ...range, start: dayBefore(range.start), currency: "GBP" } }),
   );
   expect(getHoldings).toHaveBeenLastCalledWith(
     expect.objectContaining({ query: { date: range.end, currency: "GBP" } }),
