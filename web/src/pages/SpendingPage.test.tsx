@@ -59,8 +59,12 @@ vi.mock("../api", () => ({
   listAccounts: vi.fn(),
   listInstruments: vi.fn(async () => ({
     data: [
-      { id: "i1", symbol: "GBP", name: "Pound sterling", kind: "fiat", hidden: false },
-      { id: "i2", symbol: "USD", name: "US dollar", kind: "fiat", hidden: false },
+      { id: "i1", symbol: "GBP", name: "Pound sterling", kind: "fiat", hidden: false,
+        identifiers: [{ scheme: "iso4217", value: "GBP" }] },
+      { id: "i2", symbol: "USD", name: "US dollar", kind: "fiat", hidden: false,
+        identifiers: [{ scheme: "iso4217", value: "USD" }] },
+      { id: "i4", symbol: "EUR", name: "Euro", kind: "fiat", hidden: false,
+        identifiers: [{ scheme: "iso4217", value: "EUR" }] },
     ],
   })),
   setTransactionCategories: vi.fn(),

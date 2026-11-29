@@ -54,7 +54,16 @@ vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
 vi.mock("../api", () => ({
   getIncome: vi.fn(),
   listAccounts: vi.fn(),
-  listInstruments: vi.fn(async () => ({ data: [] })),
+  listInstruments: vi.fn(async () => ({
+    data: ["GBP", "USD", "EUR"].map((code) => ({
+      id: code,
+      symbol: code,
+      name: code,
+      kind: "fiat",
+      hidden: false,
+      identifiers: [{ scheme: "iso4217", value: code }],
+    })),
+  })),
   setTransactionCategories: vi.fn(),
   getFinanceSettings: vi.fn(async () => ({ data: { reporting_currency: "GBP" } })),
 }));

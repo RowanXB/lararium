@@ -11,6 +11,21 @@ const navigate = vi.fn();
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigate }));
 vi.mock("../api", () => ({
   getFinanceSettings: vi.fn(async () => ({ data: { reporting_currency: "GBP" } })),
+  // The ledger's currencies, one hidden; the symbol is free text, the code is ISO 4217's.
+  listInstruments: vi.fn(async () => ({
+    data: [
+      ["GBP", "£", false],
+      ["USD", "US$", false],
+      ["EUR", "€", true],
+    ].map(([code, symbol, hidden]) => ({
+      id: code,
+      symbol,
+      name: code,
+      kind: "fiat",
+      hidden,
+      identifiers: [{ scheme: "iso4217", value: code }],
+    })),
+  })),
 }));
 
 beforeEach(() => {
@@ -22,7 +37,10 @@ function render(initial?: string) {
   const client = new QueryClient();
   const wrapper = ({ children }: { children: ReactNode }) =>
     createElement(QueryClientProvider, { client }, children);
-  return renderHook(() => useReportCurrency(initial), { wrapper });
+  return renderHook((link: string | undefined) => useReportCurrency(link), {
+    wrapper,
+    initialProps: initial,
+  });
 }
 
 it("reads the search param, else the setting", () => {
@@ -33,18 +51,38 @@ it("reads the search param, else the setting", () => {
   expect(readCurrencySearch({})).toEqual({ currency: undefined });
 });
 
-it("takes the search param over the stored pick", () => {
+it("takes the search param over the stored pick", async () => {
   localStorage.setItem(REPORT_CURRENCY_KEY, "EUR");
   const { result } = render("USD");
-  expect(result.current[0]).toBe("USD");
+  await waitFor(() => expect(result.current[0]).toBe("USD"));
 });
 
-it("stores a currency a link brings, so the other tabs open in it too", () => {
+it("stores a currency a link brings, so the other tabs open in it too", async () => {
   localStorage.setItem(REPORT_CURRENCY_KEY, "EUR");
   render("USD");
-  expect(localStorage.getItem(REPORT_CURRENCY_KEY)).toBe("USD");
+  await waitFor(() => expect(localStorage.getItem(REPORT_CURRENCY_KEY)).toBe("USD"));
   // The link's URL already says it.
   expect(navigate).not.toHaveBeenCalled();
+});
+
+it("follows the search param when it changes", async () => {
+  const { result, rerender } = render("USD");
+  await waitFor(() => expect(result.current[0]).toBe("USD"));
+  rerender("EUR");
+  expect(result.current[0]).toBe("EUR");
+});
+
+it("neither uses nor stores a code that is no currency of the ledger", async () => {
+  localStorage.setItem(REPORT_CURRENCY_KEY, "USD");
+  const { result } = render("XYZ");
+  await waitFor(() => expect(result.current[0]).toBe("USD"));
+  expect(localStorage.getItem(REPORT_CURRENCY_KEY)).toBe("USD");
+});
+
+it("falls back to the setting from a stored code that is no currency any more", async () => {
+  localStorage.setItem(REPORT_CURRENCY_KEY, "XYZ");
+  const { result } = render();
+  await waitFor(() => expect(result.current[0]).toBe("GBP"));
 });
 
 it("leaves the stored pick alone without a link's currency", () => {
@@ -56,7 +94,7 @@ it("leaves the stored pick alone without a link's currency", () => {
 it("takes the stored pick over the setting", async () => {
   localStorage.setItem(REPORT_CURRENCY_KEY, "EUR");
   const { result } = render();
-  expect(result.current[0]).toBe("EUR");
+  await waitFor(() => expect(result.current[0]).toBe("EUR"));
   // The setting arriving changes nothing.
   await waitFor(() => expect(getFinanceSettings).toHaveBeenCalled());
   expect(result.current[0]).toBe("EUR");

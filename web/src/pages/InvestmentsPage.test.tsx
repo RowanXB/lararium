@@ -140,9 +140,12 @@ beforeEach(() => {
   vi.mocked(listInstruments).mockResolvedValue({
     data: [
       { id: "i1", symbol: "VWRL", name: "A world fund", kind: "etf", hidden: false },
-      { id: "i2", symbol: "USD", name: "US dollar", kind: "fiat", hidden: false },
-      { id: "i5", symbol: "GBP", name: "Pound sterling", kind: "fiat", hidden: false },
-      { id: "i6", symbol: "EUR", name: "Euro", kind: "fiat", hidden: false },
+      { id: "i2", symbol: "USD", name: "US dollar", kind: "fiat", hidden: false,
+        identifiers: [{ scheme: "iso4217", value: "USD" }] },
+      { id: "i5", symbol: "GBP", name: "Pound sterling", kind: "fiat", hidden: false,
+        identifiers: [{ scheme: "iso4217", value: "GBP" }] },
+      { id: "i6", symbol: "EUR", name: "Euro", kind: "fiat", hidden: false,
+        identifiers: [{ scheme: "iso4217", value: "EUR" }] },
     ],
   } as never);
 });
