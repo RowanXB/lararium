@@ -423,9 +423,12 @@ def _drift_quantities(
     the postings booked by D that occurred after S's moment. What the postings booked by D
     do not explain is then R(D) = S's quantity less the postings booked by D that occurred
     by S's moment (0 before the first snapshot). R changes on a snapshot's day, by the
-    snapshot's drift, and on a later day that books a posting occurring by S's moment (S
-    absorbed it): by minus that posting, a drift leg of S on the posting's day. Such a leg
-    is given for any later day, past `last` too, and every snapshot and posting is read
+    snapshot's drift, and on the day that books a posting the last snapshot before that day
+    counted (it occurred by its moment): by minus that posting. That change is a drift leg
+    on the booking day of the snapshot that took the posting into its drift, the first of
+    the snapshots back from the last one that each counted it (the drift of those after it
+    is net of it); a snapshot on the booking day has its own drift net of the leg. Such a
+    leg is given for any later day, past `last` too, and every snapshot and posting is read
     whatever `last` is, so the legs of a snapshot by `last` are the same whatever `last` is
     (cost_pools splits the snapshot's own day by them)."""
     with localcontext(prec=_PRECISION):
@@ -438,25 +441,28 @@ def _drift_quantities(
             if n
         ]
         sums = _booked_by_occurred_by(postings, queries)
-        drifts: list[tuple[int, date, Decimal]] = []
+        own: dict[int, Decimal] = {}
         for n, snap in enumerate(snapshots):
-            if not first <= snap.day <= last:
-                continue
-            before = snapshots[n - 1].quantity - sums[n, 1] if n else Decimal(0)
-            quantity = snap.quantity - sums[n, 0] - before
-            if quantity:
-                drifts.append((n, snap.day, quantity))
+            if first <= snap.day <= last:
+                before = snapshots[n - 1].quantity - sums[n, 1] if n else Decimal(0)
+                own[n] = snap.quantity - sums[n, 0] - before
         absorbed: defaultdict[tuple[int, date], Decimal] = defaultdict(Decimal)
         for posted in postings:
-            n = bisect_right(days, posted.day) - 1
-            if (
-                first <= posted.day
-                and n >= 0
-                and days[n] < posted.day
-                and days[n] <= last
-                and posted.occurred_at <= snapshots[n].as_of
-            ):
+            n = bisect_left(days, posted.day) - 1  # the last snapshot before its booking day
+            if not first <= posted.day or n < 0 or posted.occurred_at > snapshots[n].as_of:
+                continue
+            # The snapshots that counted it, back from that one to one that did not: the
+            # first of them took it into its drift, so the count taken back is that one's
+            # (the drift of those after it is net of it).
+            booked_on = n + 1 if n + 1 < len(days) and days[n + 1] == posted.day else None
+            while n and posted.occurred_at <= snapshots[n - 1].as_of:
+                n -= 1
+            if days[n] <= last:
                 absorbed[n, posted.day] -= posted.quantity
+                # A snapshot on the booking day: its own drift is net of the count taken back.
+                if booked_on in own:
+                    own[booked_on] += posted.quantity
+        drifts = [(n, snapshots[n].day, q) for n, q in own.items() if q]
         drifts += [(n, day, q) for (n, day), q in absorbed.items() if q]
         drifts.sort(key=lambda d: (d[0], d[1]))
         return drifts

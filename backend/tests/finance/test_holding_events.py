@@ -4,12 +4,13 @@ from itertools import pairwise
 from zoneinfo import ZoneInfo
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 from sqlalchemy import insert, text
 
 from lararium.modules.finance import models
 from lararium.modules.finance.cashflow import flows
+from lararium.modules.finance.cost_pools import replay
 from lararium.modules.finance.holding_events import (
     Boundary,
     HoldingInfo,
@@ -769,6 +770,63 @@ async def test_hybrid_snapshot_drift(session, run, make_account, unassigned, gbp
     ] == [(first.id, [(third, Decimal(40)), (date(2026, 11, 6), Decimal(-7))])]
 
 
+async def _trade(run, account, stock, usd, quantity, price, occurred: datetime, booked: date):
+    """A buy (or a sale, negative) of the stock at the price in dollars, paid in cash."""
+    q, unit = Decimal(quantity), Decimal(price)
+    priced = (
+        {"cost_per_unit": unit, "cost_instrument_id": usd.id}
+        if q > 0
+        else {
+            "price_per_unit": unit,
+            "price_instrument_id": usd.id,
+        }
+    )
+    return await run(
+        post_transaction,
+        TransactionInput(
+            occurred_at=occurred,
+            booking_date=booked,
+            description="t",
+            postings=[
+                PostingInput(account.id, stock.id, q, **priced),
+                PostingInput(account.id, usd.id, -q * unit),
+            ],
+        ),
+    )
+
+
+@pytest.mark.parametrize("on_booking_day", [False, True])
+async def test_count_taken_back_is_the_first_counting_snapshots(
+    session, run, make_account, stock, usd, on_booking_day
+) -> None:
+    """A sale booked after two snapshots that both counted it: the first took it into its
+    drift, so the count comes back to that one, whether or not a snapshot is on the booking
+    day, and the sale takes the cost it had (review of PR 59, round 3)."""
+    broker = await make_account(name="Broker", subtype="broker", balance_mode="hybrid")
+    first, booked = date(2026, 11, 3), date(2026, 11, 5)
+    await _trade(run, broker, stock, usd, 10, 10, at(date(2026, 11, 1)), date(2026, 11, 1))
+    sale = await _trade(run, broker, stock, usd, -5, 12, at(first, 9), booked)
+    snapshots = [first, date(2026, 11, 4)] + ([booked] if on_booking_day else [])
+    for day in snapshots:
+        await _snapshot(run, broker, stock, 5, at(day, 18))
+
+    events = await load_events(session, FIRST, LAST, [], (), currency_id=usd.id)
+    drifts = [t for t in events.txns if t.legs and all(leg.drift for leg in t.legs)]
+    assert [[(leg.day, leg.quantity) for leg in t.legs] for t in drifts] == [
+        [(first, Decimal(-5)), (booked, Decimal(5))]
+    ]
+    pools, sales = replay(events.txns, usd.id)
+    [sold] = sales
+    assert (sold.transaction_id, sold.cost, sold.realised, sold.unknown_share) == (
+        sale.id,
+        Decimal(50),
+        Decimal(10),
+        Decimal(0),
+    )
+    pool = pools[HoldingKey(broker.id, stock.id)]
+    assert (pool.quantity, pool.unknown_quantity, pool.cost) == (5, 0, 50)
+
+
 HYBRID_DAYS = 16  # from 28 October
 STORY_START = date(2026, 10, 28)
 
@@ -824,3 +882,79 @@ async def test_drift_explains_every_day(session, run, make_account, unassigned, 
 
         for before, day in pairwise(days):
             assert held(day) - held(before) == booked_on.get(day, Decimal(0)), day
+
+
+@st.composite
+def counted_trades(draw):
+    """Buys and sales of one stock, a sale booked up to three days after it occurs (a buy
+    counted early arrives of unknown cost, so buys are booked on their day), and snapshots
+    at moments of the days."""
+    moment = st.tuples(st.integers(0, 9), st.integers(0, 23))
+    trades = draw(
+        st.lists(
+            st.tuples(
+                moment, st.integers(0, 3), st.integers(-6, 10).filter(bool), st.integers(1, 20)
+            ),
+            max_size=8,
+        )
+    )
+    snapshots = draw(st.lists(st.tuples(st.integers(0, 12), st.integers(0, 23)), max_size=6))
+    return trades, snapshots
+
+
+@settings(max_examples=40)
+@given(story=counted_trades())
+async def test_snapshots_of_the_true_balance_change_no_cost(
+    session, run, make_account, stock, usd, story
+):
+    """Snapshots that show what the account held at their moment only count sales early:
+    every sale's cost and the pool are those of the same trades with no snapshots, however
+    many snapshots counted a sale (review of PR 59, round 3)."""
+    trades, snapshot_moments = story
+    timed = [
+        (
+            at(STORY_START + timedelta(days=day), hour).replace(minute=n),
+            delay if quantity < 0 else 0,
+            quantity,
+            price,
+        )
+        for n, ((day, hour), delay, quantity, price) in enumerate(trades)
+    ]
+
+    def never_short(order) -> bool:
+        held = 0
+        for _, _, quantity, _ in order:
+            held += quantity
+            if held < 0:
+                return False
+        return True
+
+    assume(never_short(sorted(timed, key=lambda t: t[0])))
+    assume(never_short(sorted(timed, key=lambda t: (t[0].date() + timedelta(days=t[1]), t[0]))))
+    async with isolated_example(session):
+        hybrid = await make_account(name="Hybrid", subtype="broker", balance_mode="hybrid")
+        plain = await make_account(name="Plain", subtype="broker", balance_mode="transactions")
+        for occurred, delay, quantity, price in timed:
+            booked = occurred.date() + timedelta(days=delay)
+            for account in (hybrid, plain):
+                await _trade(run, account, stock, usd, quantity, price, occurred, booked)
+        for n, (day, hour) in enumerate(snapshot_moments):
+            as_of = at(STORY_START + timedelta(days=day), hour).replace(minute=30 + n)
+            held = sum((q for occurred, _, q, _ in timed if occurred <= as_of), 0)
+            await _snapshot(run, hybrid, stock, held, as_of)
+
+        events = await load_events(
+            session, STORY_START, STORY_START + timedelta(days=20), [], (), currency_id=usd.id
+        )
+        pools, sales = replay(events.txns, usd.id)
+
+        def of(account):
+            pool = pools.get(HoldingKey(account.id, stock.id))
+            sold = [
+                (s.booking_date, s.quantity, s.cost, s.realised, s.unknown_share)
+                for s in sales
+                if s.key.account_id == account.id
+            ]
+            return (pool.quantity, pool.unknown_quantity, pool.cost) if pool else None, sold
+
+        assert of(hybrid) == of(plain)
