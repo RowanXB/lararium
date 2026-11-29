@@ -47,6 +47,8 @@ async def holding_gains(
     day bucket covers at most MAX_DAILY_DAYS days (FinanceValidationError past that), so
     the cash-flow and income reports, which call this, refuse it too."""
     require_series_range(start, end)
+    if start == date.min:  # a gain starts from the close of the day before
+        raise FinanceValidationError("a report cannot start on the first representable day")
     if bucket == "day" and (end - start).days + 1 > MAX_DAILY_DAYS:
         raise FinanceValidationError(
             f"a daily breakdown covers at most {MAX_DAILY_DAYS} days; use week or month"

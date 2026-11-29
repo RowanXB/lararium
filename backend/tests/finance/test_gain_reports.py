@@ -777,6 +777,17 @@ async def test_daily_buckets_cover_at_most_a_year(
         assert report.total == flow.income
 
 
+async def test_first_representable_day_is_refused(client) -> None:
+    """A gain starts from the close of the day before the range, so a range starting on the
+    first representable day is refused (a 422), never an overflow (a 500)."""
+    for path in ("cash-flow", "income", "investments"):
+        refused = await client.get(
+            f"/api/v1/finance/{path}", params={"start": "0001-01-01", "end": "0001-01-31"}
+        )
+        assert refused.status_code == 422, path
+        assert refused.json()["detail"]["error"] == "invalid_input"
+
+
 # Ten years of weekly buckets over a ledger of 3,000 trades (spec §5): run with
 # `pytest -m slow --durations=5 tests/finance/test_gain_reports.py`; CI skips it.
 SLOW_END = date(2026, 11, 28)
