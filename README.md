@@ -504,7 +504,8 @@ Amounts without a price or an FX rate are left out, and the page says how many.
 Currency picker listing the ledger's currencies, and every figure is then computed in the one
 picked, with the ECB's rates for each day. It starts on the reporting currency setting and never
 changes it. The pick is kept in this browser and in the page's address (`?currency=USD`), so a
-link opens in the same currency; a link's currency becomes the pick for the other tabs too. A day
+link opens in the same currency; a link's currency becomes the pick for the other tabs too (a
+code that is no currency of the ledger is ignored). A day
 without a rate for a currency leaves its amounts out, as a missing price does.
 
 ### Known limits
@@ -515,7 +516,8 @@ without a rate for a currency leaves its amounts out, as a missing price does.
   no capital-gains summary).
 - An IBKR corporate action whose rows are booked on different days, with the range ending between
   them, shows a loss in that range that the next range gives back: a range counts only the rows
-  booked by its end.
+  booked by its end. A trade of its shares between those days can show a different cost once
+  the range covers the later rows, since the cost pools take the whole action on its first day.
 
 ## Connecting Interactive Brokers
 
