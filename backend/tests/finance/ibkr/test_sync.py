@@ -33,6 +33,7 @@ from lararium.modules.finance.ibkr.sync import (
     _opened,
     due,
     ingest_statement,
+    last_statement_day,
     windows,
 )
 from lararium.worker import jobs
@@ -107,6 +108,26 @@ def test_windows_backfill_and_overlap() -> None:
     assert pieces[0][0] == today - timedelta(days=506)
     assert pieces[0][1] - pieces[0][0] == timedelta(days=364)
     assert pieces[1] == (pieces[0][1] + timedelta(days=1), date(2026, 11, 17))
+
+
+@pytest.mark.parametrize(
+    ("today", "last"),
+    [
+        (date(2026, 11, 28), date(2026, 11, 27)),  # Saturday: Friday
+        (date(2026, 11, 29), date(2026, 11, 27)),  # Sunday: Friday
+        (date(2026, 11, 30), date(2026, 11, 27)),  # Monday: Friday, not Sunday
+        (date(2026, 12, 1), date(2026, 11, 30)),  # Tuesday: Monday
+        (date(2026, 11, 27), date(2026, 11, 26)),  # Friday: Thursday (a US holiday has one)
+    ],
+)
+def test_windows_end_on_the_last_weekday(today: date, last: date) -> None:
+    """Flex answers 1003 ("Statement is not available") for a range ending on a Saturday or
+    a Sunday, which has no statement, so a window ends on the weekday before today; the next
+    weekday's window takes the weekend in (production, 21-22 and 28 November 2026)."""
+    assert last_statement_day(today) == last
+    assert windows(None, today, None)[-1][1] == last
+    cursor: JSONValue = {"fetched_to": "2026-11-26"}
+    assert windows(cursor, today, None) == [(date(2026, 11, 20), last)]
 
 
 async def _connection(

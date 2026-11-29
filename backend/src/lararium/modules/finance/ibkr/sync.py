@@ -71,25 +71,35 @@ def due(cursor: JSONValue, now: datetime) -> bool:
     return datetime.fromisoformat(fetched_at) < boundary
 
 
+def last_statement_day(today: date) -> date:
+    """The latest day a window ends on: the weekday before `today` (the London date). Flex
+    answers 1003 ("Statement is not available") for a range ending on a Saturday or a Sunday,
+    which has no statement; the next weekday's window takes the weekend in."""
+    day = today - timedelta(days=1)
+    while day.weekday() >= 5:
+        day -= timedelta(days=1)
+    return day
+
+
 def windows(cursor: JSONValue, today: date, opened: date | None) -> list[tuple[date, date]]:
-    """The date ranges to fetch, oldest first. `today` is the London date.
+    """The date ranges to fetch, oldest first, each ending by last_statement_day(today).
 
     The first sync fetches the last year and, for an account opened before it, earlier years
     back to its opening (at most HISTORY_YEARS); later ones repeat the last OVERLAP_DAYS + 1.
     """
-    yesterday = today - timedelta(days=1)
+    last = last_statement_day(today)
     span = timedelta(days=WINDOW_DAYS - 1)
     fetched_to = _cursor_date(cursor, "fetched_to")
     pieces: list[tuple[date, date]] = []
     if fetched_to is not None:
         start = fetched_to - timedelta(days=OVERLAP_DAYS)
-        while start <= yesterday:
-            end = min(start + span, yesterday)
+        while start <= last:
+            end = min(start + span, last)
             pieces.append((start, end))
             start = end + timedelta(days=1)
         return pieces
-    start = yesterday - span
-    pieces.append((start, yesterday))
+    start = last - span
+    pieces.append((start, last))
     floor = max(opened, date(today.year - HISTORY_YEARS, 1, 1)) if opened else None
     while floor is not None and start > floor:
         end = start - timedelta(days=1)
@@ -277,7 +287,7 @@ class IbkrConnector:
         )
         cursor: dict[str, Any] = {
             "history_from": history_from.isoformat(),
-            "fetched_to": (today - timedelta(days=1)).isoformat(),
+            "fetched_to": last_statement_day(today).isoformat(),
             "fetched_at": now.isoformat(),
         }
         return cast(JSONValue, cursor)
