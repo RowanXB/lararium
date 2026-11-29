@@ -759,6 +759,15 @@ async def test_hybrid_snapshot_drift(session, run, make_account, unassigned, gbp
     # Booking order: the drift on the 3rd after the 10:00 posting, before the 20:00 one.
     assert [t.day for t in events.txns] == sorted(t.day for t in events.txns)
 
+    # Ending before the 6th: the first snapshot's legs are the same, the one taking back the
+    # 7 too (cost_pools splits the snapshot's day by it), and the later ones are none.
+    early = await load_events(session, FIRST, third, [], [hidden.id], currency_id=gbp.id)
+    assert [
+        (t.id, [(leg.day, leg.quantity) for leg in t.legs])
+        for t in early.txns
+        if any(leg.drift for leg in t.legs)
+    ] == [(first.id, [(third, Decimal(40)), (date(2026, 11, 6), Decimal(-7))])]
+
 
 HYBRID_DAYS = 16  # from 28 October
 STORY_START = date(2026, 10, 28)

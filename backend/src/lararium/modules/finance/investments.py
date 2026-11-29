@@ -175,10 +175,11 @@ async def _infos(session: AsyncSession, keys: Collection[HoldingKey]) -> dict[Ho
 
 def _until(txns: Iterable[Txn], end: date) -> list[Txn]:
     """The transactions as they stand at the end of `end`: an IBKR corporate action whose
-    rows run past it keeps only the rows booked by then."""
+    rows run past it keeps only the rows booked by then. A snapshot keeps its legs past it,
+    which replay does not replay but splits the snapshot's day by."""
     kept: list[Txn] = []
     for txn in txns:
-        legs = tuple(leg for leg in txn.legs if leg.day <= end)
+        legs = tuple(leg for leg in txn.legs if leg.day <= end or leg.drift)
         if len(legs) == len(txn.legs):
             kept.append(txn)
         elif legs:
@@ -203,7 +204,7 @@ async def investments_report(
     first: date | None = await session.scalar(_FIRST_DAY)
     first = min(first or end, end)
     events = await load_events(session, first, end, [], excluded, currency_id=currency.id)
-    pools, sales = replay(_until(events.txns, end), currency.id)
+    pools, sales = replay(_until(events.txns, end), currency.id, end)
     gains = await holding_gains(session, start, end, None, excluded, currency_id=currency.id)
     at_end = {
         HoldingKey(row.account_id, row.instrument_id): row

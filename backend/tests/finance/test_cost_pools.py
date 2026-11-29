@@ -5,6 +5,7 @@ dates are invented."""
 from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
+from uuid import UUID
 
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -696,9 +697,61 @@ def test_drift_of_an_absorbed_buy_before_a_sale():
     ]
     assert pools[key(HYBRID, ACME)] == Pool(Decimal(3), ZERO, Decimal(30))
 
-    # Ending before the buy is booked leaves the sale as it was.
-    _, early = replay([opened, replace(drift, legs=drift.legs[:1]), sold], GBP)
+    # Ending before the buy is booked leaves the sale as it was; the snapshot still has its
+    # leg on the buy's day (holding_events), which is not replayed.
+    pools, early = replay([opened, drift, sold], GBP, sold_on)
     assert early == sales
+    assert pools[key(HYBRID, ACME)] == Pool(Decimal(3), Decimal(1), Decimal(20))
+
+    # A buy at the snapshot's very moment is one it counted: whatever the ids, the count
+    # leaves after the buy, so no short opens and nothing is covered.
+    at_moment = replace(bought, occurred_at=drift.occurred_at)
+    for buy_id in (UUID(int=0), UUID(int=2**128 - 1)):
+        _, tied = replay([opened, drift, sold, replace(at_moment, id=buy_id)], GBP)
+        assert [(s.transaction_id, s.quantity) for s in tied] == [(sold.id, Decimal(12))]
+
+
+def test_snapshot_comes_after_a_trade_at_its_moment():
+    """A snapshot counts what occurred by its moment, a trade at that very moment too, so
+    the trade comes first whatever the ids: 10 held at 10 each, 8 sold at the snapshot's
+    moment cost 80; the snapshot's 5 more arrive after, of unknown cost."""
+    prices = Prices(GBP, {ACME: Decimal(10)})
+    snapped = DAY + timedelta(days=9)
+    opened = txn(
+        DAY, P(HYBRID, ACME, 10, unit=10, unit_in=GBP), P(HYBRID, GBP, -100), prices=prices
+    )
+    drift = txn(snapped, P(HYBRID, ACME, 5, drift=True), prices=prices)
+    sold = txn(
+        snapped, P(HYBRID, ACME, -8, unit=10, unit_in=GBP), P(HYBRID, GBP, 80), prices=prices
+    )
+    assert sold.occurred_at == drift.occurred_at
+    for sold_id in (UUID(int=0), UUID(int=2**128 - 1)):
+        pools, sales = replay([opened, drift, replace(sold, id=sold_id)], GBP)
+        assert [(s.cost, s.unknown_share) for s in sales] == [(Decimal(80), ZERO)]
+        assert pools[key(HYBRID, ACME)] == Pool(Decimal(7), Decimal(5), Decimal(20))
+
+
+def test_split_of_a_snapshot_day_does_not_depend_on_the_end():
+    """A snapshot that lost 5 and counted a buy of 5 booked later has no drift on its own
+    day, only the leg taking the buy back. A sale between sees the same pool whether the
+    range ends before the buy's day or after it."""
+    prices = Prices(GBP, {ACME: Decimal(10)})
+    snapped, sold_on, booked = (DAY + timedelta(days=n) for n in (9, 10, 11))
+    opened = txn(
+        DAY, P(HYBRID, ACME, 10, unit=10, unit_in=GBP), P(HYBRID, GBP, -100), prices=prices
+    )
+    drift = txn(snapped, P(HYBRID, ACME, -5, day=booked, drift=True), prices=prices)
+    sold = txn(
+        sold_on, P(HYBRID, ACME, -5, unit=12, unit_in=GBP), P(HYBRID, GBP, 60), prices=prices
+    )
+    bought = absorbed(
+        txn(booked, P(HYBRID, ACME, 5, unit=10, unit_in=GBP), P(HYBRID, GBP, -50), prices=prices),
+        drift,
+    )
+
+    _, whole = replay([opened, drift, sold, bought], GBP)
+    _, early = replay([opened, drift, sold], GBP, sold_on)
+    assert early == whole
 
 
 def test_drift_of_an_absorbed_sale():

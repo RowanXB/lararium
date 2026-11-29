@@ -354,21 +354,20 @@ _DAY_SNAPSHOTS = text(
     join finance.accounts a on a.id = s.account_id
     join finance.instruments i on i.id = s.instrument_id
     where a.balance_mode = 'hybrid' and a.ledger_type in ('asset', 'liability')
-      and a.id <> all(:excluded) and not i.hidden and s.as_of_date <= :last
+      and a.id <> all(:excluded) and not i.hidden
     order by s.account_id, s.instrument_id, s.as_of_date, s.as_of desc, s.recorded_at desc
 """
 ).bindparams(
     bindparam("excluded", type_=ARRAY(PG_UUID(as_uuid=True))),
-    bindparam("last", type_=Date),
 )
 
-# Every posting of the holdings booked by `last`, as v1_balances_asof sums them.
+# Every posting of the holdings, as v1_balances_asof sums them.
 _HOLDING_POSTINGS = text(
     """
     select p.account_id, p.instrument_id, p.quantity, t.booking_date, t.occurred_at
     from finance.postings p
     join finance.transactions t on t.id = p.transaction_id
-    where t.status <> 'void' and t.booking_date <= :last
+    where t.status <> 'void'
       and (p.account_id, p.instrument_id) in (
         select k.account_id, k.instrument_id
         from unnest(:accounts, :instruments) as k(account_id, instrument_id)
@@ -377,7 +376,6 @@ _HOLDING_POSTINGS = text(
 ).bindparams(
     bindparam("accounts", type_=ARRAY(PG_UUID(as_uuid=True))),
     bindparam("instruments", type_=ARRAY(PG_UUID(as_uuid=True))),
-    bindparam("last", type_=Date),
 )
 
 # One unit of each instrument on each day, in the currency.
@@ -426,7 +424,10 @@ def _drift_quantities(
     do not explain is then R(D) = S's quantity less the postings booked by D that occurred
     by S's moment (0 before the first snapshot). R changes on a snapshot's day, by the
     snapshot's drift, and on a later day that books a posting occurring by S's moment (S
-    absorbed it): by minus that posting, a drift leg of S on the posting's day."""
+    absorbed it): by minus that posting, a drift leg of S on the posting's day. Such a leg
+    is given for any later day, past `last` too, and every snapshot and posting is read
+    whatever `last` is, so the legs of a snapshot by `last` are the same whatever `last` is
+    (cost_pools splits the snapshot's own day by them)."""
     with localcontext(prec=_PRECISION):
         days = [snap.day for snap in snapshots]
         # Each snapshot's sum of the postings booked by a day that occurred by a moment.
@@ -449,9 +450,10 @@ def _drift_quantities(
         for posted in postings:
             n = bisect_right(days, posted.day) - 1
             if (
-                first <= posted.day <= last
+                first <= posted.day
                 and n >= 0
                 and days[n] < posted.day
+                and days[n] <= last
                 and posted.occurred_at <= snapshots[n].as_of
             ):
                 absorbed[n, posted.day] -= posted.quantity
@@ -495,10 +497,9 @@ async def _drift_txns(
     holdings: dict[HoldingKey, HoldingInfo],
 ) -> list[Txn]:
     """A Txn of drift legs for each snapshot of a shown hybrid holding that has drift
-    booked first..last (_drift_quantities), adding the holdings it is on to `holdings`."""
-    snapshot_rows = list(
-        await session.execute(_DAY_SNAPSHOTS, {"excluded": list(excluded), "last": last})
-    )
+    booked first..last (_drift_quantities, with the legs past `last` of a snapshot by then),
+    adding the holdings it is on to `holdings`."""
+    snapshot_rows = list(await session.execute(_DAY_SNAPSHOTS, {"excluded": list(excluded)}))
     if not snapshot_rows:
         return []
     snapshots: defaultdict[HoldingKey, list[_Snapshot]] = defaultdict(list)
@@ -514,7 +515,6 @@ async def _drift_txns(
         {
             "accounts": [key.account_id for key in keys],
             "instruments": [key.instrument_id for key in keys],
-            "last": last,
         },
     ):
         postings[HoldingKey(row.account_id, row.instrument_id)].append(

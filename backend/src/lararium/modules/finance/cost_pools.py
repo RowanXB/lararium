@@ -39,13 +39,16 @@ as an arrival or a departure in kind: what it adds is of unknown cost, what it r
 average cost from the known and unknown parts in proportion, with no sale. A snapshot that
 counted a posting booked on a later day (it absorbed it) has a leg on that day taking the
 count back, and each leg is replayed on its own day, so a sale between the two sees what the
-snapshot showed. The postings it counted occurred by the snapshot's moment, so on their
-booking day they come before that moment and the rest of the day after it. A buy counted
-early arrives of unknown cost on the snapshot's day; on the buy's day, at the snapshot's
-moment (right after the buy), that quantity leaves, its unknown part first, so the bought
-shares keep the buy's cost. A sale counted early departs at average cost on the snapshot's
-day; on the sale's day, before its postings, that piece comes back for the sale to take.
-Arrivals are replayed before departures on the snapshot's day.
+snapshot showed. The postings it counted occurred by the snapshot's moment, one at that very
+moment included, so on their booking day, as on the snapshot's own day, they come before the
+snapshot's step and the rest of the day after it. A snapshot's split of its own day's drift
+into what it counted early and the rest does not depend on the range's end: a leg booked
+after it is not replayed but still splits the drift. A buy counted early arrives of unknown
+cost on the snapshot's day; on the buy's day, at the snapshot's moment (right after the
+buy), that quantity leaves, its unknown part first, so the bought shares keep the buy's
+cost. A sale counted early departs at average cost on the snapshot's day; on the sale's day,
+before its postings, that piece comes back for the sale to take. Arrivals are replayed
+before departures on the snapshot's day.
 """
 
 from collections import defaultdict
@@ -66,8 +69,10 @@ _PRECISION = 100
 _ZERO = Decimal(0)
 # A step's place on its day: before the day's transactions, or among them in booking order.
 _BEFORE, _AMONG = 0, 1
+# At one moment, a transaction comes before a snapshot's step: the snapshot counted it.
+_POSTED, _SNAPSHOT = 0, 1
 
-type _Step = tuple[tuple[date, int, datetime, UUID, int], Callable[[], None]]
+type _Step = tuple[tuple[date, int, datetime, int, UUID, int], Callable[[], None]]
 
 
 @dataclass(frozen=True)
@@ -157,10 +162,12 @@ def _pooled(leg: Leg) -> bool:
 
 
 def replay(
-    txns: Iterable[Txn], report_currency_id: UUID
+    txns: Iterable[Txn], report_currency_id: UUID, end: date | None = None
 ) -> tuple[dict[HoldingKey, Pool], list[Sale]]:
-    """Every pool after the transactions, and every sale, in booking order. The transactions
-    are those that move a holding, voids left out (holding_events loads them so)."""
+    """Every pool after the transactions, and every sale, in booking order, as they stand at
+    the end of `end` (default: after every step). The transactions are those that move a
+    holding, voids left out (holding_events loads them so). A snapshot's legs booked after
+    `end` still split its own day's drift, so a figure by `end` is the same whatever `end` is."""
     with localcontext(prec=_PRECISION):
         replayer = _Replay(report_currency_id)
         steps: list[_Step] = []
@@ -170,12 +177,13 @@ def replay(
             else:
                 steps.append(
                     (
-                        (txn.day, _AMONG, txn.occurred_at, txn.id, 0),
+                        (txn.day, _AMONG, txn.occurred_at, _POSTED, txn.id, 0),
                         lambda txn=txn: replayer.run(txn),
                     )
                 )
-        for _, step in sorted(steps, key=lambda s: s[0]):
-            step()
+        for (day, *_), step in sorted(steps, key=lambda s: s[0]):
+            if end is None or day <= end:
+                step()
         pools = {
             key: Pool(pool.quantity, pool.unknown, pool.cost)
             for key, pool in replayer.pools.items()
@@ -246,7 +254,7 @@ class _Replay:
         later = [leg for leg in txn.legs if _pooled(leg) and leg.day > txn.day]
         steps: list[_Step] = [
             (
-                (txn.day, _AMONG, txn.occurred_at, txn.id, 0),
+                (txn.day, _AMONG, txn.occurred_at, _SNAPSHOT, txn.id, 0),
                 lambda: self._snapshot(txn, later),
             )
         ]
@@ -254,7 +262,7 @@ class _Replay:
             rank = _BEFORE if leg.quantity > 0 else _AMONG
             steps.append(
                 (
-                    (leg.day, rank, txn.occurred_at, txn.id, n),
+                    (leg.day, rank, txn.occurred_at, _SNAPSHOT, txn.id, n),
                     lambda leg=leg: self._absorbed(txn, leg),
                 )
             )
