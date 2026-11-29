@@ -12,7 +12,6 @@ import {
   listInstruments,
   listTransfers,
 } from "../api";
-import { dayBefore } from "../lib/dates";
 import { CHART } from "../lib/theme";
 import { presetRange } from "../lib/range";
 import { OverviewPage } from "./OverviewPage";
@@ -59,13 +58,11 @@ const navigate = vi.fn();
 
 type Point = { day: string; value: string; missing_count: number };
 
-// The close before the range is asked for on its own (start and end that day), the range's
-// days apart.
+// The close before the range comes first, in the one reply.
 function mockNetWorth(opening: Point, series: Point[]) {
-  const reply = async ({ query }: { query: { start: string; end: string } }) => ({
-    data: query.start === query.end ? [opening] : series,
-  });
-  vi.mocked(getNetWorth).mockImplementation(reply as never);
+  vi.mocked(getNetWorth).mockImplementation((async () => ({
+    data: [opening, ...series],
+  })) as never);
 }
 
 vi.mock("@tanstack/react-router", () => ({
@@ -246,14 +243,10 @@ it("asks for everything over the chosen preset", async () => {
       expect.objectContaining({ query: { ...range, bucket: "month", currency: "GBP" } }),
     ),
   );
-  // The range's days, and the close before it on its own (the reconciliation's start), so
-  // the longest range is no longer a series than before.
-  expect(getNetWorth).toHaveBeenCalledWith(
-    expect.objectContaining({ query: { ...range, currency: "GBP" } }),
-  );
-  const opensOn = dayBefore(range.start);
-  expect(getNetWorth).toHaveBeenCalledWith(
-    expect.objectContaining({ query: { start: opensOn, end: opensOn, currency: "GBP" } }),
+  // The range's days with the close before it (the reconciliation's start), in one request,
+  // so the change is of one reading of the ledger.
+  expect(getNetWorth).toHaveBeenLastCalledWith(
+    expect.objectContaining({ query: { ...range, currency: "GBP", opening: true } }),
   );
   expect(getHoldings).toHaveBeenLastCalledWith(
     expect.objectContaining({ query: { date: range.end, currency: "GBP" } }),

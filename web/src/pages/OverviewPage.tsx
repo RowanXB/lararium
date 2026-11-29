@@ -28,7 +28,6 @@ import {
 } from "../components/ui/table";
 import { categoryLabel } from "../lib/category";
 import { financeSettingsQuery, useReportCurrency } from "../lib/currency";
-import { dayBefore } from "../lib/dates";
 import { errorMessage } from "../lib/errors";
 import {
   formatMoney,
@@ -271,18 +270,15 @@ export function OverviewPage({ initialCurrency }: { initialCurrency?: string } =
     queryKey: ["transfers"],
     queryFn: async () => (await listTransfers({ throwOnError: true })).data,
   });
-  // The range's series with the close before it, which its change and the cash flow's
-  // reconciliation start from: one entry, so the two are always read together, and the close
-  // asked for on its own, so the range keeps the series' longest length.
-  const opensOn = dayBefore(start);
+  // The range's series with the close before it first, which its change and the cash flow's
+  // reconciliation start from: one reading of the ledger, so the change is of one ledger.
   const netWorth = useQuery({
     queryKey: ["net-worth", currency, start, end, "with-opening"],
     queryFn: async () => {
-      const [opening, series] = await Promise.all([
-        getNetWorth({ query: { start: opensOn, end: opensOn, currency }, throwOnError: true }),
-        getNetWorth({ query: { start, end, currency }, throwOnError: true }),
-      ]);
-      return { opened: opening.data[0], points: series.data };
+      const [opened, ...points] = (
+        await getNetWorth({ query: { start, end, currency, opening: true }, throwOnError: true })
+      ).data;
+      return { opened, points };
     },
     enabled: ready,
   });

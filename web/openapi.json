@@ -9262,7 +9262,7 @@
     },
     "/api/v1/finance/net-worth": {
       "get": {
-        "description": "Daily net worth in the currency (an ISO 4217 code; the reporting currency by default),\nwithout the accounts left out of reports; defaults to the 365 days up to and including\ntoday.",
+        "description": "Daily net worth in the currency (an ISO 4217 code; the reporting currency by default),\nwithout the accounts left out of reports; defaults to the 365 days up to and including\ntoday. With `opening`, the close of the day before the range comes first, from the same\nreading of the ledger (a range's change counts from it); the range alone is bounded.",
         "operationId": "get_net_worth",
         "parameters": [
           {
@@ -9313,6 +9313,16 @@
                 }
               ],
               "title": "Currency"
+            }
+          },
+          {
+            "in": "query",
+            "name": "opening",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Opening",
+              "type": "boolean"
             }
           }
         ],

@@ -5,7 +5,7 @@ The SQL functions are the shared contract; BI and MCP call the same ones directl
 
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any, Literal, cast
 from uuid import UUID
@@ -277,10 +277,17 @@ async def net_worth_series(
     excluded: Collection[UUID] = (),
     *,
     currency_id: UUID | None = None,
+    opening: bool = False,
 ) -> list[NetWorthPoint]:
     """Net worth for every day from start to end, both included, valuing the holdings
-    holdings_asof would give for `excluded` and the currency."""
+    holdings_asof would give for `excluded` and the currency. With `opening`, the close of
+    the day before start comes first, read in the same statement so a change from it is of
+    one ledger; the bound is the range's own."""
     require_series_range(start, end)
+    if opening:
+        if start == date.min:
+            raise FinanceValidationError("a series from the first day has no day before it")
+        start -= timedelta(days=1)
     rows = await session.execute(
         _shown(_NET_WORTH).bindparams(bindparam("start", type_=Date), bindparam("end", type_=Date)),
         {"start": start, "end": end} | await _shown_params(session, excluded, currency_id),

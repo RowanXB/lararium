@@ -423,6 +423,22 @@ async def test_net_worth_series_at_the_longest_range(session) -> None:
     assert len(points) == MAX_SERIES_DAYS
 
 
+async def test_net_worth_series_with_its_opening_close(session) -> None:
+    """The close of the day before the range comes first, in the same reading, past the
+    bound of the range's own days; the first representable day has none before it."""
+    end = date(2026, 11, 10)
+    start = end - timedelta(days=MAX_SERIES_DAYS - 1)
+    points = await net_worth_series(session, start, end, opening=True)
+    assert len(points) == MAX_SERIES_DAYS + 1
+    assert (points[0].day, points[1].day, points[-1].day) == (
+        start - timedelta(days=1),
+        start,
+        end,
+    )
+    with pytest.raises(FinanceValidationError):
+        await net_worth_series(session, date.min, date.min, opening=True)
+
+
 _V1_COLUMNS = (
     "account_id, account_name, instrument_id, symbol, quantity, unit_price, price_currency_id,"
     " fx_rate, value, status"

@@ -551,14 +551,18 @@ async def get_net_worth(
     start: date | None = None,
     end: date | None = None,
     currency: str | None = None,
+    opening: bool = False,
 ) -> list[NetWorthPointOut]:
     """Daily net worth in the currency (an ISO 4217 code; the reporting currency by default),
     without the accounts left out of reports; defaults to the 365 days up to and including
-    today."""
+    today. With `opening`, the close of the day before the range comes first, from the same
+    reading of the ledger (a range's change counts from it); the range alone is bounded."""
     report = await report_currency(session, currency)
     start, end = await _year_to(session, start, end)
     excluded = await accounts.excluded_account_ids(session)
-    points = await valuation.net_worth_series(session, start, end, excluded, currency_id=report.id)
+    points = await valuation.net_worth_series(
+        session, start, end, excluded, currency_id=report.id, opening=opening
+    )
     return [NetWorthPointOut.model_validate(point) for point in points]
 
 

@@ -619,7 +619,8 @@ export const getInvestments = <ThrowOnError extends boolean = false>(options?: O
  *
  * Daily net worth in the currency (an ISO 4217 code; the reporting currency by default),
  * without the accounts left out of reports; defaults to the 365 days up to and including
- * today.
+ * today. With `opening`, the close of the day before the range comes first, from the same
+ * reading of the ledger (a range's change counts from it); the range alone is bounded.
  */
 export const getNetWorth = <ThrowOnError extends boolean = false>(options?: Options<GetNetWorthData, ThrowOnError>): RequestResult<GetNetWorthResponses, GetNetWorthErrors, ThrowOnError> => (options?.client ?? client).get<GetNetWorthResponses, GetNetWorthErrors, ThrowOnError>({ url: '/api/v1/finance/net-worth', ...options });
 

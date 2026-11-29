@@ -5070,6 +5070,10 @@ export type GetNetWorthData = {
          * Currency
          */
         currency?: string | null;
+        /**
+         * Opening
+         */
+        opening?: boolean;
     };
     url: '/api/v1/finance/net-worth';
 };
