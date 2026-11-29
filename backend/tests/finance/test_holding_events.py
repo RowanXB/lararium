@@ -270,12 +270,14 @@ async def test_flags_are_the_flow_sql(
     session, run, make_account, broker, unassigned, stock, usd, gbp
 ) -> None:
     """A leg is a flow's exactly when cashflow.flows returns its posting: a trade's fee
-    mirror is none but a rounding posting after it is one, a conversion's mirror is one, In
-    transit on a transfer to a hidden account is one, and a hidden account's posting to In
-    transit with no transfer naming it is none (its transaction is wholly on the hidden
-    side)."""
+    mirror is none but a rounding posting after it is one, and so is a later posting of the
+    fee's amount on another account (only the first is the mirror); a conversion's mirror is
+    one, In transit on a transfer to a hidden account is one, and a hidden account's posting
+    to In transit with no transfer naming it is none (its transaction is wholly on the
+    hidden side)."""
     in_transit = await run(get_or_create_system_account, "in_transit")
     pension = await make_account(name="Pension", balance_mode="transactions")
+    costs = await make_account(name="Costs", ledger_type="expense", subtype="other")
     day = date(2026, 11, 6)
     buy = await _post(
         run,
@@ -290,6 +292,9 @@ async def test_flags_are_the_flow_sql(
             PostingInput(unassigned, usd.id, Decimal("1")),
             # IBKR's rounding after the fees, on Unassigned too: no mirror, a flow.
             PostingInput(unassigned, usd.id, Decimal("0.15"), memo="rounding"),
+            # A cost of the fee's amount, on its own account: spending, not a second mirror.
+            PostingInput(broker.id, usd.id, Decimal("-1")),
+            PostingInput(costs.id, usd.id, Decimal("1")),
         ],
     )  # fmt: skip
     conversion = await _post(
@@ -351,6 +356,8 @@ async def test_flags_are_the_flow_sql(
         (False, False, True),
         (False, False, True),
         (False, True, True),
+        (True, False, True),
+        (False, False, True),
         (True, False, True),
     ]
     assert [(leg.flow, leg.fee_mirror) for leg in legs[conversion.id]][3] == (True, True)

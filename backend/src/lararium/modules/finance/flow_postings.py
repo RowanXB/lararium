@@ -136,12 +136,11 @@ FEE_MIRROR_SQL = """(
     and not exists (
       select 1 from finance.postings mp
       where mp.transaction_id = t.id and not mp.is_fee and mp.instrument_id = p.instrument_id
-        and mp.account_id = p.account_id and mp.quantity = p.quantity
-        and mp.position < p.position
+        and mp.quantity = p.quantity and mp.position < p.position
         and not exists (
           select 1 from finance.postings fp
           where fp.transaction_id = t.id and fp.is_fee and fp.instrument_id = p.instrument_id
-            and fp.position > mp.position
+            and (fp.account_id = mp.account_id or fp.position > mp.position)
         )
     )
 )"""
