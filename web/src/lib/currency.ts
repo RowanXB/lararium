@@ -92,8 +92,9 @@ export function useReportCurrency(
     [navigate],
   );
 
-  // Without the list of currencies, the setting: a code it cannot check is not used.
+  // Without the list of currencies, the setting: a code it cannot check is not used. A list
+  // already loaded still checks codes when refreshing it fails.
   const setting = settings.data?.reporting_currency;
-  if (instruments.isError) return [setting, set];
+  if (!known && instruments.isError) return [setting, set];
   return [known && (usable(picked) ?? linked ?? usable(stored()) ?? setting), set];
 }

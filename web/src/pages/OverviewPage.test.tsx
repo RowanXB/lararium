@@ -57,6 +57,17 @@ vi.mock("../components/charts/EChart", () => ({ EChart: () => null }));
 
 const navigate = vi.fn();
 
+type Point = { day: string; value: string; missing_count: number };
+
+// The close before the range is asked for on its own (start and end that day), the range's
+// days apart.
+function mockNetWorth(opening: Point, series: Point[]) {
+  const reply = async ({ query }: { query: { start: string; end: string } }) => ({
+    data: query.start === query.end ? [opening] : series,
+  });
+  vi.mocked(getNetWorth).mockImplementation(reply as never);
+}
+
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => navigate,
   Link: ({
@@ -72,12 +83,9 @@ vi.mock("@tanstack/react-router", () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(getNetWorth).mockResolvedValue({
-    data: [
-      { day: "2026-11-10", value: "900.00", missing_count: 0 },
-      { day: "2026-11-11", value: "1500.00", missing_count: 2 },
-    ],
-  } as never);
+  mockNetWorth({ day: "2026-11-10", value: "900.00", missing_count: 0 }, [
+    { day: "2026-11-11", value: "1500.00", missing_count: 2 },
+  ]);
   vi.mocked(getHoldings).mockResolvedValue({
     data: [
       {
@@ -127,13 +135,10 @@ it("shows net worth, its change, and warns about missing prices", async () => {
 });
 
 it("warns when earlier days in the chart are incomplete although the latest is not", async () => {
-  vi.mocked(getNetWorth).mockResolvedValue({
-    data: [
-      { day: "2026-11-09", value: "900.00", missing_count: 1 },
-      { day: "2026-11-10", value: "900.00", missing_count: 1 },
-      { day: "2026-11-11", value: "1500.00", missing_count: 0 },
-    ],
-  } as never);
+  mockNetWorth({ day: "2026-11-09", value: "900.00", missing_count: 1 }, [
+    { day: "2026-11-10", value: "900.00", missing_count: 1 },
+    { day: "2026-11-11", value: "1500.00", missing_count: 0 },
+  ]);
   renderPage();
 
   expect(
@@ -206,9 +211,14 @@ it("asks for everything over the chosen preset", async () => {
       expect.objectContaining({ query: { ...range, bucket: "month", currency: "GBP" } }),
     ),
   );
-  // From the close before the range, as the cash flow's reconciliation is.
-  expect(getNetWorth).toHaveBeenLastCalledWith(
-    expect.objectContaining({ query: { ...range, start: dayBefore(range.start), currency: "GBP" } }),
+  // The range's days, and the close before it on its own (the reconciliation's start), so
+  // the longest range is no longer a series than before.
+  expect(getNetWorth).toHaveBeenCalledWith(
+    expect.objectContaining({ query: { ...range, currency: "GBP" } }),
+  );
+  const opensOn = dayBefore(range.start);
+  expect(getNetWorth).toHaveBeenCalledWith(
+    expect.objectContaining({ query: { start: opensOn, end: opensOn, currency: "GBP" } }),
   );
   expect(getHoldings).toHaveBeenLastCalledWith(
     expect.objectContaining({ query: { date: range.end, currency: "GBP" } }),

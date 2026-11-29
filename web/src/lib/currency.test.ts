@@ -3,8 +3,13 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 
-import { getFinanceSettings } from "../api";
-import { readCurrencySearch, REPORT_CURRENCY_KEY, useReportCurrency } from "./currency";
+import { getFinanceSettings, listInstruments } from "../api";
+import {
+  allInstrumentsQuery,
+  readCurrencySearch,
+  REPORT_CURRENCY_KEY,
+  useReportCurrency,
+} from "./currency";
 
 const navigate = vi.fn();
 
@@ -33,8 +38,7 @@ beforeEach(() => {
   localStorage.clear();
 });
 
-function render(initial?: string) {
-  const client = new QueryClient();
+function render(initial?: string, client = new QueryClient()) {
   const wrapper = ({ children }: { children: ReactNode }) =>
     createElement(QueryClientProvider, { client }, children);
   return renderHook((link: string | undefined) => useReportCurrency(link), {
@@ -103,6 +107,20 @@ it("takes the stored pick over the setting", async () => {
 it("falls back to the setting", async () => {
   const { result } = render();
   await waitFor(() => expect(result.current[0]).toBe("GBP"));
+});
+
+it("keeps a checked currency when refreshing the list of currencies fails", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { result } = render("USD", client);
+  await waitFor(() => expect(result.current[0]).toBe("USD"));
+
+  vi.mocked(listInstruments).mockRejectedValueOnce(new Error("offline"));
+  await act(() => client.refetchQueries({ queryKey: allInstrumentsQuery.queryKey }));
+
+  expect(client.getQueryState(allInstrumentsQuery.queryKey)?.status).toBe("error");
+  // The hook has seen the failure (React Query notifies its observers in a later tick).
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  expect(result.current[0]).toBe("USD");
 });
 
 it("writes a pick to storage and to the search params, never the setting", async () => {

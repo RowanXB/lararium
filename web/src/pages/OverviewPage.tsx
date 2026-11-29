@@ -267,13 +267,20 @@ export function OverviewPage({ initialCurrency }: { initialCurrency?: string } =
     queryKey: ["transfers"],
     queryFn: async () => (await listTransfers({ throwOnError: true })).data,
   });
-  // From the close before the range, which its change and the cash flow's reconciliation
-  // start from; the chart shows the range's own days.
+  // The close before the range, which its change and the cash flow's reconciliation start
+  // from: asked for on its own, so the range keeps the series' longest length.
   const opensOn = dayBefore(start);
-  const netWorth = useQuery({
-    queryKey: ["net-worth", currency, opensOn, end],
+  const opening = useQuery({
+    queryKey: ["net-worth", currency, opensOn, opensOn],
     queryFn: async () =>
-      (await getNetWorth({ query: { start: opensOn, end, currency }, throwOnError: true })).data,
+      (await getNetWorth({ query: { start: opensOn, end: opensOn, currency }, throwOnError: true }))
+        .data,
+    enabled: ready,
+  });
+  const netWorth = useQuery({
+    queryKey: ["net-worth", currency, start, end],
+    queryFn: async () =>
+      (await getNetWorth({ query: { start, end, currency }, throwOnError: true })).data,
     enabled: ready,
   });
   const holdings = useQuery({
@@ -289,15 +296,22 @@ export function OverviewPage({ initialCurrency }: { initialCurrency?: string } =
     enabled: ready,
   });
 
-  // The series has every day, the one before the range first.
-  const series = netWorth.data ?? [];
-  const [opening, ...points] = series;
+  // The series has every day of the range; the close before it is the first earlier day.
+  const points = netWorth.data ?? [];
+  const opened = opening.data?.[0];
   const latest = points.at(-1);
-  const earlierIncomplete = series.slice(0, -1).filter((p) => p.missing_count > 0).length;
-  const change = latest && opening ? subtractDecimalStrings(latest.value, opening.value) : null;
+  const earlierIncomplete = [...(opening.data ?? []), ...points.slice(0, -1)].filter(
+    (p) => p.missing_count > 0,
+  ).length;
+  const change = latest && opened ? subtractDecimalStrings(latest.value, opened.value) : null;
   const flow = cashFlow.data;
   const error =
-    settings.error ?? accounts.error ?? netWorth.error ?? holdings.error ?? cashFlow.error;
+    settings.error ??
+    accounts.error ??
+    opening.error ??
+    netWorth.error ??
+    holdings.error ??
+    cashFlow.error;
 
   const own = (accounts.data ?? []).filter((a) => !a.system);
   const hidden = own.filter((a) => a.excluded_from_reports).length;
