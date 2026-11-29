@@ -2,6 +2,7 @@
 database: the transactions are built here, as the gains tests build them. Amounts, names and
 dates are invented."""
 
+from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -622,11 +623,11 @@ def test_drift_adds_unknown_and_removes_at_average():
     assert sales == []
 
 
-def test_drift_netted_per_holding():
-    """A snapshot that counted a trade before the trade was booked has a drift leg on its
-    own day and the opposite leg on the trade's booking day. The pools net the snapshot's
-    legs per holding, so it changes no pool: 10 held at a cost of 100 and 5 bought at 10 are
-    15 of known cost 150, none of it unknown. The legs stay apart for the gains."""
+def test_drift_of_an_absorbed_buy():
+    """A snapshot that counted a buy before the buy was booked has a drift leg on its own
+    day and the opposite leg on the buy's booking day. The early count arrives of unknown
+    cost and leaves, unknown first, after the buy: 10 held at a cost of 100 and 5 bought at
+    10 are 15 of known cost 150, none of it unknown."""
     prices = Prices(GBP, {ACME: Decimal(10)})
     snapped, booked = DAY + timedelta(days=9), DAY + timedelta(days=11)
     drift = txn(
@@ -649,3 +650,83 @@ def test_drift_netted_per_holding():
     assert pools[key(HYBRID, ACME)] == Pool(Decimal(15), ZERO, Decimal(150))
     assert sales == []
     assert [leg.day for leg in drift.legs] == [snapped, booked]
+
+
+def test_drift_of_an_absorbed_buy_before_a_sale():
+    """A sale between the snapshot and the absorbed buy's booking day sees what the snapshot
+    showed: 15 held, 12 sold as one sale, no short. 10 held at 10 each; the snapshot shows
+    15, a third of it of unknown cost; 12 sold at 10 take 8 known (80) and 4 unknown; the
+    buy of 5 at 10 then replaces the unknown 1 left, so 3 remain at 30."""
+    prices = Prices(GBP, {ACME: Decimal(10)})
+    snapped, sold_on, booked = (DAY + timedelta(days=n) for n in (9, 10, 11))
+    opened = txn(
+        DAY, P(HYBRID, ACME, 10, unit=10, unit_in=GBP), P(HYBRID, GBP, -100), prices=prices
+    )
+    drift = txn(
+        snapped,
+        P(HYBRID, ACME, 5, drift=True),
+        P(HYBRID, ACME, -5, day=booked, drift=True),
+        prices=prices,
+    )
+    sold = txn(
+        sold_on, P(HYBRID, ACME, -12, unit=10, unit_in=GBP), P(HYBRID, GBP, 120), prices=prices
+    )
+    bought = txn(
+        booked, P(HYBRID, ACME, 5, unit=10, unit_in=GBP), P(HYBRID, GBP, -50), prices=prices
+    )
+
+    pools, sales = replay([opened, drift, sold, bought], GBP)
+    assert sales == [
+        Sale(
+            transaction_id=sold.id,
+            booking_date=sold_on,
+            key=key(HYBRID, ACME),
+            quantity=Decimal(12),
+            proceeds=Decimal(120),
+            cost=Decimal(80),
+            realised=ZERO,
+            fees=ZERO,
+            unknown_share=r12(Decimal(1) / 3),
+        )
+    ]
+    assert pools[key(HYBRID, ACME)] == Pool(Decimal(3), ZERO, Decimal(30))
+
+    # Ending before the buy is booked leaves the sale as it was.
+    _, early = replay([opened, replace(drift, legs=drift.legs[:1]), sold], GBP)
+    assert early == sales
+
+
+def test_drift_of_an_absorbed_sale():
+    """A snapshot that counted a sale before the sale was booked: the early count departs at
+    average cost, and comes back on the sale's day before the sale, which then sells 12 of
+    15 at a cost of 120."""
+    prices = Prices(GBP, {ACME: Decimal(12)})
+    snapped, booked = DAY + timedelta(days=9), DAY + timedelta(days=11)
+    opened = txn(
+        DAY, P(HYBRID, ACME, 15, unit=10, unit_in=GBP), P(HYBRID, GBP, -150), prices=prices
+    )
+    drift = txn(
+        snapped,
+        P(HYBRID, ACME, -12, drift=True),
+        P(HYBRID, ACME, 12, day=booked, drift=True),
+        prices=prices,
+    )
+    sold = txn(
+        booked, P(HYBRID, ACME, -12, unit=12, unit_in=GBP), P(HYBRID, GBP, 144), prices=prices
+    )
+
+    pools, sales = replay([opened, drift, sold], GBP)
+    assert sales == [
+        Sale(
+            transaction_id=sold.id,
+            booking_date=booked,
+            key=key(HYBRID, ACME),
+            quantity=Decimal(12),
+            proceeds=Decimal(144),
+            cost=Decimal(120),
+            realised=Decimal(24),
+            fees=ZERO,
+            unknown_share=ZERO,
+        )
+    ]
+    assert pools[key(HYBRID, ACME)] == Pool(Decimal(3), ZERO, Decimal(30))

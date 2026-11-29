@@ -36,15 +36,20 @@ away from zero, as gains rounds them.
 
 A hybrid account's snapshot drift (a drift leg, holding_events) is replayed in booking order
 as an arrival or a departure in kind: what it adds is of unknown cost, what it removes takes
-average cost from the known and unknown parts in proportion, with no sale. A snapshot's drift
-legs are netted per holding first: one that counted a trade before the trade's booking day
-has a leg on each day, which cancel here (the gains still count each leg on its own day).
+average cost from the known and unknown parts in proportion, with no sale. A snapshot that
+counted a posting booked on a later day (it absorbed it) has a leg on that day taking the
+count back, and each leg is replayed on its own day, so a sale between the two sees what the
+snapshot showed. On the snapshot's day, a buy counted early arrives of unknown cost; on the
+buy's day, after its transactions, that quantity leaves, its unknown part first, so the
+bought shares keep the buy's cost. A sale counted early departs at average cost on the
+snapshot's day; on the sale's day, before its transactions, that piece comes back for the
+sale to take. Arrivals are replayed before departures on the snapshot's day.
 """
 
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 from uuid import UUID
 
@@ -57,6 +62,10 @@ _UNIT = Decimal(1).scaleb(-REPORT_PLACES)
 _QUANTUM = Decimal(1).scaleb(-18)
 _PRECISION = 100
 _ZERO = Decimal(0)
+# A step's place among its day's transactions.
+_BEFORE, _AMONG, _AFTER = 0, 1, 2
+
+type _Step = tuple[tuple[date, int, datetime, UUID, int], Callable[[], None]]
 
 
 @dataclass(frozen=True)
@@ -152,8 +161,19 @@ def replay(
     are those that move a holding, voids left out (holding_events loads them so)."""
     with localcontext(prec=_PRECISION):
         replayer = _Replay(report_currency_id)
-        for txn in sorted(txns, key=lambda t: (t.day, t.occurred_at, t.id)):
-            replayer.run(txn)
+        steps: list[_Step] = []
+        for txn in txns:
+            if txn.legs and all(leg.drift for leg in txn.legs):
+                steps += replayer.drift_steps(txn)
+            else:
+                steps.append(
+                    (
+                        (txn.day, _AMONG, txn.occurred_at, txn.id, 0),
+                        lambda txn=txn: replayer.run(txn),
+                    )
+                )
+        for _, step in sorted(steps, key=lambda s: s[0]):
+            step()
         pools = {
             key: Pool(pool.quantity, pool.unknown, pool.cost)
             for key, pool in replayer.pools.items()
@@ -166,6 +186,8 @@ class _Replay:
         self.report = report_currency_id
         self.pools: defaultdict[HoldingKey, _Pool] = defaultdict(_Pool)
         self.sales: list[Sale] = []
+        # What a snapshot's day took of a sale it counted early, by (snapshot, leg position).
+        self.counted: dict[tuple[UUID, int], _Piece] = {}
 
     def run(self, txn: Txn) -> None:
         values = leg_values(txn, self.report)
@@ -186,16 +208,8 @@ class _Replay:
         shares = fee_shares(txn, values)
         swapped = {leg.position for leg in swap_legs(txn) or ()}
         moved = self._transfers(txn)
-        # A snapshot's drift, netted per holding: a snapshot that counted a trade before its
-        # booking day has a leg on each day, and together they change nothing.
-        drift: defaultdict[HoldingKey, Decimal] = defaultdict(Decimal)
         for leg in txn.legs:
-            if _pooled(leg) and leg.drift:
-                drift[_key(leg)] += leg.quantity
-        for held, quantity in drift.items():
-            self.in_kind(held, quantity)
-        for leg in txn.legs:
-            if not _pooled(leg) or leg.position in moved or leg.drift:
+            if not _pooled(leg) or leg.position in moved:
                 continue
             value = values[leg.position]
             if leg.position in fee_positions and leg.quantity < 0:  # a coin paid as a trade fee
@@ -220,6 +234,65 @@ class _Replay:
                 )
             else:
                 self.in_kind(_key(leg), leg.quantity)
+
+    # A snapshot's drift.
+
+    def drift_steps(self, txn: Txn) -> list[_Step]:
+        """A snapshot's steps: its own day's, and one on each later day a posting it counted
+        early is booked, before that day's transactions for a sale, after them for a buy."""
+        later = [leg for leg in txn.legs if _pooled(leg) and leg.day > txn.day]
+        steps: list[_Step] = [
+            (
+                (txn.day, _AMONG, txn.occurred_at, txn.id, 0),
+                lambda: self._snapshot(txn, later),
+            )
+        ]
+        for n, leg in enumerate(later, 1):
+            rank = _BEFORE if leg.quantity > 0 else _AFTER
+            steps.append(
+                (
+                    (leg.day, rank, txn.occurred_at, txn.id, n),
+                    lambda leg=leg: self._absorbed(txn, leg),
+                )
+            )
+        return steps
+
+    def _snapshot(self, txn: Txn, later: list[Leg]) -> None:
+        """The snapshot's day: its drift less what it counted early, in kind, and each early
+        count (minus a later leg): a buy's arrives of unknown cost, a sale's departs at
+        average cost and its piece is kept for the sale's day. Arrivals first."""
+        genuine: defaultdict[HoldingKey, Decimal] = defaultdict(Decimal)
+        for leg in txn.legs:
+            if _pooled(leg):
+                genuine[_key(leg)] += leg.quantity
+        moves: list[tuple[HoldingKey, Decimal, Leg | None]] = [
+            (held, quantity, None) for held, quantity in genuine.items()
+        ]
+        moves += [(_key(leg), -leg.quantity, leg) for leg in later]
+        for held, quantity, leg in sorted(moves, key=lambda move: move[1] < 0):
+            if quantity > 0:
+                self.in_kind(held, quantity)
+            elif quantity < 0:
+                piece = self._depart(held, -quantity)
+                if leg is not None:
+                    self.counted[txn.id, leg.position] = piece
+
+    def _absorbed(self, txn: Txn, leg: Leg) -> None:
+        """The day a posting the snapshot counted early is booked: the count is taken back.
+        A sale's piece comes back; a buy's quantity leaves, its unknown part first."""
+        held = _key(leg)
+        if leg.quantity > 0:
+            self._arrive(held, self.counted.pop((txn.id, leg.position)))
+            return
+        pool = self.pools[held]
+        unknown = _ZERO
+        if pool.quantity > 0 and pool.unknown > 0:
+            unknown = min(pool.unknown, -leg.quantity)
+        pool.quantity -= unknown
+        pool.unknown -= unknown
+        if not pool.quantity:
+            pool.cost = _ZERO
+        self.in_kind(held, leg.quantity + unknown)
 
     # The pool operations.
 
