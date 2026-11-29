@@ -39,11 +39,13 @@ as an arrival or a departure in kind: what it adds is of unknown cost, what it r
 average cost from the known and unknown parts in proportion, with no sale. A snapshot that
 counted a posting booked on a later day (it absorbed it) has a leg on that day taking the
 count back, and each leg is replayed on its own day, so a sale between the two sees what the
-snapshot showed. On the snapshot's day, a buy counted early arrives of unknown cost; on the
-buy's day, after its transactions, that quantity leaves, its unknown part first, so the
-bought shares keep the buy's cost. A sale counted early departs at average cost on the
-snapshot's day; on the sale's day, before its transactions, that piece comes back for the
-sale to take. Arrivals are replayed before departures on the snapshot's day.
+snapshot showed. The postings it counted occurred by the snapshot's moment, so on their
+booking day they come before that moment and the rest of the day after it. A buy counted
+early arrives of unknown cost on the snapshot's day; on the buy's day, at the snapshot's
+moment (right after the buy), that quantity leaves, its unknown part first, so the bought
+shares keep the buy's cost. A sale counted early departs at average cost on the snapshot's
+day; on the sale's day, before its postings, that piece comes back for the sale to take.
+Arrivals are replayed before departures on the snapshot's day.
 """
 
 from collections import defaultdict
@@ -62,8 +64,8 @@ _UNIT = Decimal(1).scaleb(-REPORT_PLACES)
 _QUANTUM = Decimal(1).scaleb(-18)
 _PRECISION = 100
 _ZERO = Decimal(0)
-# A step's place among its day's transactions.
-_BEFORE, _AMONG, _AFTER = 0, 1, 2
+# A step's place on its day: before the day's transactions, or among them in booking order.
+_BEFORE, _AMONG = 0, 1
 
 type _Step = tuple[tuple[date, int, datetime, UUID, int], Callable[[], None]]
 
@@ -239,7 +241,8 @@ class _Replay:
 
     def drift_steps(self, txn: Txn) -> list[_Step]:
         """A snapshot's steps: its own day's, and one on each later day a posting it counted
-        early is booked, before that day's transactions for a sale, after them for a buy."""
+        early is booked: for a sale before that day's transactions, for a buy at the
+        snapshot's moment, after the postings it counted (they occurred by then)."""
         later = [leg for leg in txn.legs if _pooled(leg) and leg.day > txn.day]
         steps: list[_Step] = [
             (
@@ -248,7 +251,7 @@ class _Replay:
             )
         ]
         for n, leg in enumerate(later, 1):
-            rank = _BEFORE if leg.quantity > 0 else _AFTER
+            rank = _BEFORE if leg.quantity > 0 else _AMONG
             steps.append(
                 (
                     (leg.day, rank, txn.occurred_at, txn.id, n),

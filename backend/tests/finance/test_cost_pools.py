@@ -623,6 +623,12 @@ def test_drift_adds_unknown_and_removes_at_average():
     assert sales == []
 
 
+def absorbed(posted: Txn, snapshot: Txn) -> Txn:
+    """A transaction booked after the snapshot that occurred by its moment, which is what
+    lets the snapshot count it (holding_events)."""
+    return replace(posted, occurred_at=snapshot.occurred_at - timedelta(hours=1))
+
+
 def test_drift_of_an_absorbed_buy():
     """A snapshot that counted a buy before the buy was booked has a drift leg on its own
     day and the opposite leg on the buy's booking day. The early count arrives of unknown
@@ -636,11 +642,9 @@ def test_drift_of_an_absorbed_buy():
         P(HYBRID, ACME, -5, day=booked, drift=True),
         prices=prices,
     )
-    bought = txn(
-        booked,
-        P(HYBRID, ACME, 5, unit=10, unit_in=GBP),
-        P(HYBRID, GBP, -50),
-        prices=prices,
+    bought = absorbed(
+        txn(booked, P(HYBRID, ACME, 5, unit=10, unit_in=GBP), P(HYBRID, GBP, -50), prices=prices),
+        drift,
     )
     opened = txn(
         DAY, P(HYBRID, ACME, 10, unit=10, unit_in=GBP), P(HYBRID, GBP, -100), prices=prices
@@ -671,8 +675,9 @@ def test_drift_of_an_absorbed_buy_before_a_sale():
     sold = txn(
         sold_on, P(HYBRID, ACME, -12, unit=10, unit_in=GBP), P(HYBRID, GBP, 120), prices=prices
     )
-    bought = txn(
-        booked, P(HYBRID, ACME, 5, unit=10, unit_in=GBP), P(HYBRID, GBP, -50), prices=prices
+    bought = absorbed(
+        txn(booked, P(HYBRID, ACME, 5, unit=10, unit_in=GBP), P(HYBRID, GBP, -50), prices=prices),
+        drift,
     )
 
     pools, sales = replay([opened, drift, sold, bought], GBP)
@@ -711,8 +716,9 @@ def test_drift_of_an_absorbed_sale():
         P(HYBRID, ACME, 12, day=booked, drift=True),
         prices=prices,
     )
-    sold = txn(
-        booked, P(HYBRID, ACME, -12, unit=12, unit_in=GBP), P(HYBRID, GBP, 144), prices=prices
+    sold = absorbed(
+        txn(booked, P(HYBRID, ACME, -12, unit=12, unit_in=GBP), P(HYBRID, GBP, 144), prices=prices),
+        drift,
     )
 
     pools, sales = replay([opened, drift, sold], GBP)
@@ -730,3 +736,42 @@ def test_drift_of_an_absorbed_sale():
         )
     ]
     assert pools[key(HYBRID, ACME)] == Pool(Decimal(3), ZERO, Decimal(30))
+
+
+def test_drift_of_an_absorbed_buy_then_a_sale_that_day():
+    """A sale later on the absorbed buy's booking day comes after the count is taken back, so
+    it sells known cost: 10 held at 10 each and 5 bought at 10 are 15 at 150; 7 sold at 12
+    cost 70 and realise 14."""
+    prices = Prices(GBP, {ACME: Decimal(10)})
+    snapped, booked = DAY + timedelta(days=9), DAY + timedelta(days=11)
+    opened = txn(
+        DAY, P(HYBRID, ACME, 10, unit=10, unit_in=GBP), P(HYBRID, GBP, -100), prices=prices
+    )
+    drift = txn(
+        snapped,
+        P(HYBRID, ACME, 5, drift=True),
+        P(HYBRID, ACME, -5, day=booked, drift=True),
+        prices=prices,
+    )
+    bought = absorbed(
+        txn(booked, P(HYBRID, ACME, 5, unit=10, unit_in=GBP), P(HYBRID, GBP, -50), prices=prices),
+        drift,
+    )
+    sold = txn(booked, P(HYBRID, ACME, -7, unit=12, unit_in=GBP), P(HYBRID, GBP, 84), prices=prices)
+    assert sold.occurred_at > drift.occurred_at  # after the snapshot: not counted by it
+
+    pools, sales = replay([opened, drift, bought, sold], GBP)
+    assert sales == [
+        Sale(
+            transaction_id=sold.id,
+            booking_date=booked,
+            key=key(HYBRID, ACME),
+            quantity=Decimal(7),
+            proceeds=Decimal(84),
+            cost=Decimal(70),
+            realised=Decimal(14),
+            fees=ZERO,
+            unknown_share=ZERO,
+        )
+    ]
+    assert pools[key(HYBRID, ACME)] == Pool(Decimal(8), ZERO, Decimal(80))
