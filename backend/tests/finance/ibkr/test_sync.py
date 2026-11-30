@@ -3,9 +3,12 @@ import json
 import uuid
 from datetime import UTC, date, datetime, time, timedelta
 from functools import partial
+from itertools import pairwise
 
 import httpx
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -92,12 +95,12 @@ def test_windows_backfill_and_overlap() -> None:
     today = date(2026, 11, 18)
     assert windows(None, today, None) == [(date(2025, 11, 18), date(2026, 11, 17))]
     assert windows(None, today, date(2024, 3, 1)) == [
-        (date(2024, 3, 1), date(2024, 11, 17)),
-        (date(2024, 11, 18), date(2025, 11, 17)),
+        (date(2024, 3, 1), date(2024, 11, 18)),  # not Sunday the 17th
+        (date(2024, 11, 19), date(2025, 11, 17)),
         (date(2025, 11, 18), date(2026, 11, 17)),
     ]
     # An account opened long ago is cut off at 1 January four years back.
-    assert windows(None, today, date(2001, 1, 1))[0] == (date(2022, 1, 1), date(2022, 11, 18))
+    assert windows(None, today, date(2001, 1, 1))[0] == (date(2022, 1, 1), date(2022, 11, 21))
     # A later sync re-fetches the last 7 days.
     cursor: JSONValue = {"fetched_to": "2026-11-10"}
     assert windows(cursor, today, None) == [(date(2026, 11, 4), date(2026, 11, 17))]
@@ -128,6 +131,51 @@ def test_windows_end_on_the_last_weekday(today: date, last: date) -> None:
     assert windows(None, today, None)[-1][1] == last
     cursor: JSONValue = {"fetched_to": "2026-11-26"}
     assert windows(cursor, today, None) == [(date(2026, 11, 20), last)]
+
+
+def test_every_window_of_a_long_fetch_ends_on_a_weekday() -> None:
+    """Not only the latest: a first sync's older years and an outage's catch-up too."""
+    today = date(2026, 12, 1)
+    assert windows(None, today, date(2024, 6, 3))[-2:] == [
+        (date(2024, 12, 3), date(2025, 12, 1)),  # not Sunday 30 November
+        (date(2025, 12, 2), date(2026, 11, 30)),
+    ]
+    assert windows({"fetched_to": "2025-11-21"}, today, None) == [
+        (date(2025, 11, 15), date(2026, 11, 13)),  # not Saturday the 14th
+        (date(2026, 11, 14), date(2026, 11, 30)),
+    ]
+
+
+_DAYS = st.dates(date(2023, 1, 1), date(2030, 12, 31))
+
+
+@given(today=_DAYS, opened=st.none() | st.dates(date(2000, 1, 1), date(2030, 12, 31)))
+def test_first_sync_windows(today: date, opened: date | None) -> None:
+    pieces = windows(None, today, opened)
+    _check_windows(pieces, today)
+    # The latest window, fetched before `opened` is known, is the one the history leads to.
+    assert windows(None, today, None) == pieces[-1:]
+    floor = max(opened, date(today.year - 4, 1, 1)) if opened else None
+    if floor is not None and floor < pieces[-1][0]:
+        assert pieces[0][0] == floor
+
+
+@given(today=_DAYS, behind=st.integers(1, 1500))
+def test_later_sync_windows(today: date, behind: int) -> None:
+    fetched_to = last_statement_day(today - timedelta(days=behind))
+    pieces = windows({"fetched_to": fetched_to.isoformat()}, today, None)
+    _check_windows(pieces, today)
+    assert pieces[0][0] == fetched_to - timedelta(days=6)
+
+
+def _check_windows(pieces: list[tuple[date, date]], today: date) -> None:
+    """Contiguous, each at most a year, each ending on a weekday, the last on the last one."""
+    for start, end in pieces:
+        assert start <= end <= start + timedelta(days=364)
+        assert end.weekday() < 5
+    for (_, end), (start, _) in pairwise(pieces):
+        assert start == end + timedelta(days=1)
+    assert pieces[-1][1] == last_statement_day(today)
 
 
 async def _connection(
