@@ -12,6 +12,7 @@ import { readRangeSearch } from "./components/RangePicker";
 import { readCurrencySearch } from "./lib/currency";
 import { AccountsPage } from "./pages/AccountsPage";
 import { AddAccountPage } from "./pages/AddAccountPage";
+import { AssetsPage } from "./pages/AssetsPage";
 import { ConnectionsPage } from "./pages/ConnectionsPage";
 import { ImportBatchPage } from "./pages/ImportBatchPage";
 import { ImportProfilesPage } from "./pages/ImportProfilesPage";
@@ -31,6 +32,7 @@ const SECTIONS = [
     icon: LayoutDashboard,
     pages: [
       { to: "/", label: "Overview" },
+      { to: "/assets", label: "Assets" },
       { to: "/income", label: "Income" },
       { to: "/spending", label: "Spending" },
       { to: "/investments", label: "Investments" },
@@ -139,6 +141,15 @@ const overviewRoute = createRoute({
   },
 });
 
+const assetsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/assets",
+  validateSearch: readCurrencySearch,
+  component: function AssetsRoute() {
+    return <AssetsPage initialCurrency={assetsRoute.useSearch().currency} />;
+  },
+});
+
 const incomeRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/income",
@@ -171,6 +182,7 @@ const investmentsRoute = createRoute({
 
 const routeTree = rootRoute.addChildren([
   overviewRoute,
+  assetsRoute,
   incomeRoute,
   spendingRoute,
   investmentsRoute,
