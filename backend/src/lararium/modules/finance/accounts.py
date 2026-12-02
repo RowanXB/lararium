@@ -13,7 +13,7 @@ from lararium.core.commands import CommandContext
 from lararium.core.entities import get_self_entity_id
 from lararium.core.errors import SettingNotFoundError
 from lararium.core.json_types import JSONValue
-from lararium.core.models import Setting
+from lararium.core.models import Entity, Setting
 from lararium.core.settings_store import get_setting, set_setting
 from lararium.modules.finance import models
 from lararium.modules.finance.errors import (
@@ -45,6 +45,7 @@ class AccountRecord:
     ledger_type: LedgerType
     subtype: AccountSubtype
     institution_entity_id: UUID | None
+    institution_name: str | None  # the institution entity's
     owner_entity_id: UUID
     tax_wrapper: TaxWrapper
     parent_account_id: UUID | None
@@ -96,6 +97,10 @@ async def _load(session: AsyncSession, *conditions: ColumnElement[bool]) -> list
             a.ledger_type,
             a.subtype,
             a.institution_entity_id,
+            select(Entity.name)
+            .where(Entity.id == a.institution_entity_id)
+            .scalar_subquery()
+            .label("institution_name"),
             a.owner_entity_id,
             a.tax_wrapper,
             a.parent_account_id,
@@ -135,6 +140,7 @@ async def _load(session: AsyncSession, *conditions: ColumnElement[bool]) -> list
             ledger_type=cast(LedgerType, row.ledger_type),
             subtype=cast(AccountSubtype, row.subtype),
             institution_entity_id=row.institution_entity_id,
+            institution_name=row.institution_name,
             owner_entity_id=row.owner_entity_id,
             tax_wrapper=cast(TaxWrapper, row.tax_wrapper),
             parent_account_id=row.parent_account_id,

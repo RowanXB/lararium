@@ -81,6 +81,10 @@ export type AccountOut = {
      */
     institution_entity_id: string | null;
     /**
+     * Institution Name
+     */
+    institution_name: string | null;
+    /**
      * Ledger Type
      */
     ledger_type: 'asset' | 'liability' | 'income' | 'expense' | 'equity';

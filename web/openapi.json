@@ -167,6 +167,17 @@
             ],
             "title": "Institution Entity Id"
           },
+          "institution_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Institution Name"
+          },
           "ledger_type": {
             "enum": [
               "asset",
@@ -286,6 +297,7 @@
           "ledger_type",
           "subtype",
           "institution_entity_id",
+          "institution_name",
           "owner_entity_id",
           "tax_wrapper",
           "parent_account_id",

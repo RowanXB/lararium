@@ -499,6 +499,7 @@ async def test_create_from_a_type(client) -> None:
     plain = await _account(client, name="Other", institution_name="Trading 212")
     listed = {a["id"]: a for a in (await client.get(f"{API}/accounts")).json()}
     assert created["institution_entity_id"] == listed[plain]["institution_entity_id"]
+    assert created["institution_name"] == listed[plain]["institution_name"] == "Trading 212"
     assert listed[plain]["type_key"] is None
 
 

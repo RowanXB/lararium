@@ -150,6 +150,7 @@ class AccountOut(_Out):
     ledger_type: LedgerType
     subtype: AccountSubtype
     institution_entity_id: UUID | None
+    institution_name: str | None
     owner_entity_id: UUID
     tax_wrapper: TaxWrapper
     parent_account_id: UUID | None
