@@ -155,9 +155,10 @@ export function AssetsPage({ initialCurrency }: { initialCurrency?: string } = {
 
   const settings = useQuery(financeSettingsQuery);
   // The accounts and instruments the holdings are grouped by, read after the holdings: every
-  // account and instrument they name is in the lists, one a sync just added too.
+  // account and instrument they name is in the lists, one a sync just added too. Under
+  // "holdings", so what refreshes the holdings after a write refreshes this.
   const holdings = useQuery({
-    queryKey: ["assets", currency, day],
+    queryKey: ["holdings", "assets", currency, day],
     queryFn: async () => {
       const held = (await getHoldings({ query: { date: day, currency }, throwOnError: true }))
         .data;
@@ -242,9 +243,12 @@ export function AssetsPage({ initialCurrency }: { initialCurrency?: string } = {
           </div>
           {!allocation || !currency ? (
             <p className="text-sm text-muted-foreground">
-              {holdings.isLoading || settings.isPending
-                ? "Loading…"
-                : "No data yet"}
+              {/* Waiting for the currency, the holdings wait too: still loading. */}
+              {day === ""
+                ? "Pick a day"
+                : holdings.isError || settings.isError
+                  ? "No data yet"
+                  : "Loading…"}
             </p>
           ) : allocation.groups.length === 0 ? (
             <p className="text-sm text-muted-foreground">Nothing held on this day</p>

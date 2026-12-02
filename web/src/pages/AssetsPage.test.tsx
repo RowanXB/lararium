@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 
-import { getHoldings, listAccounts, listInstruments } from "../api";
+import { getFinanceSettings, getHoldings, listAccounts, listInstruments } from "../api";
 import { AssetsPage } from "./AssetsPage";
 
 const BASE = {
@@ -62,9 +62,9 @@ beforeEach(() => {
   } as never);
 });
 
-function renderPage() {
+function renderPage(client = new QueryClient()) {
   render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={client}>
       <AssetsPage />
     </QueryClientProvider>,
   );
@@ -227,4 +227,29 @@ it("test a day's holdings are grouped by the accounts read with them", async () 
   await waitFor(() =>
     expect(rows()).toEqual(["BrokerageVWRL£6,000.0075%", "NorthbankGBP£2,000.0025%"]),
   );
+});
+
+it("test what refreshes the holdings after a write refreshes the page", async () => {
+  const client = new QueryClient();
+  renderPage(client);
+  await screen.findByRole("status");
+
+  // A price is saved for BTC: the Prices page refreshes every ["holdings"] query.
+  const priced = { ...HOLDINGS[3], unit_price: "900.00", value: "900.00", status: "ok" };
+  vi.mocked(getHoldings).mockResolvedValue({ data: [...HOLDINGS.slice(0, 3), priced] } as never);
+  await client.invalidateQueries({ queryKey: ["holdings"] });
+
+  await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+  expect(screen.getByText("Net worth").nextSibling).toHaveTextContent("£8,400.00");
+});
+
+it("test waiting for the list of currencies is still loading", async () => {
+  vi.mocked(listInstruments).mockReturnValue(new Promise(() => {}) as never);
+  renderPage();
+  await waitFor(() => expect(getFinanceSettings).toHaveBeenCalled());
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  expect(screen.getByText("Loading…")).toBeInTheDocument();
+  expect(screen.queryByText("No data yet")).toBeNull();
+  expect(getHoldings).not.toHaveBeenCalled();
 });
