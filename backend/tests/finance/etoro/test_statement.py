@@ -406,6 +406,15 @@ def test_unknown_heading_without_figures_not_flagged() -> None:
     ]
 
 
+def test_copy_fee_is_a_known_label() -> None:
+    # eToro's statements list "Copy Fee" between the spread and the admin fees.
+    statement = parse(build_statement(summary() | {"Copy Fee": "0.30"}, [OPEN]))
+    assert statement.flagged == frozenset()
+    assert {"Label": "Copy Fee", "Value": "0.30"} in [
+        row.cells for row in rows_of(statement, ACCOUNT_SUMMARY)
+    ]
+
+
 def test_wider_label_rows_keep_every_value() -> None:
     sheets = statement_sheets(summary(), [])
     name, rows = sheets[0]

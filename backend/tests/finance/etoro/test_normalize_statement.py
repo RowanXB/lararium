@@ -167,7 +167,7 @@ def trade_statement(
     close row's Realized Equity Change; with `dividend`, a dividend (its withholding tax in
     the Dividends sheet) while the position was open."""
     return build_statement(
-        summary(username=USERNAME),
+        summary(username=USERNAME) | {"Copy Fee": "0.30"},
         [
             transfer_in(),
             conversion_fee("01/10/2026 10:00:00"),
@@ -1051,7 +1051,7 @@ async def test_statement_enriches_api_trade(session, ledger) -> None:
     [statement] = await _rows(
         session,
         "select username, currency, account_currency, second_currency, start_date,"
-        " transfer_to_trading_from_e_toro_money"
+        " transfer_to_trading_from_e_toro_money, copy_fee"
         " from finance.etoro_statements where connection_id = :c",
         c=ledger.connection.id,
     )
@@ -1062,6 +1062,7 @@ async def test_statement_enriches_api_trade(session, ledger) -> None:
         "GBP",
         datetime(2026, 10, 1, tzinfo=UTC),
         Decimal("1250.00"),
+        Decimal("0.30"),
     )
     figures = await _rows(
         session,
