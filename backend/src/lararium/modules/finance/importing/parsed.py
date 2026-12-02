@@ -174,6 +174,12 @@ class ParsedRow:
     fx_rate: Decimal | None = None
     fx_reference_rate: Decimal | None = None
     time_unit: TimeUnit = "day"
+    # The row pays interest (the bank's own, never a transfer from another account).
+    interest: bool = False
+    # What the profile's family_notes read of it (account family identifier design §5.9):
+    # a move within its account's family (True), one outside it (False), or None, nothing
+    # said.
+    family_move: bool | None = None
 
     def __post_init__(self) -> None:
         if (self.occurred_at is None) != (self.time_unit == "day"):
@@ -205,6 +211,9 @@ class ParsedStatement:
     # The source lists every transaction of the whole period (a closed, self-checked PDF
     # statement), not just what had posted when the file was taken (Decision 16).
     period_complete: bool = False
+    # The period's first day starts partway through (OFX: DTSTART gives a time of day other
+    # than midnight, as an incremental download may), so that day is listed only in part.
+    period_starts_mid_day: bool = False
     opening_balance: Decimal | None = None
     money_in: Decimal | None = None
     money_out: Decimal | None = None

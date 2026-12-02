@@ -23,9 +23,11 @@ from lararium.modules.finance.errors import (
     NotACurrencyError,
 )
 from lararium.modules.finance.importing import staging
+from lararium.modules.finance.importing.catalog import CATALOG
 from lararium.modules.finance.importing.parsed import ParsedRow, ParsedStatement
 from lararium.modules.finance.importing.pdf import parse_pdf
 from lararium.modules.finance.importing.profiles import (
+    CsvProfileConfig,
     ImportProfileRecord,
     PdfProfileConfig,
     update_profile,
@@ -394,9 +396,8 @@ async def test_opening_adjustment_from_first_balance(
     assert adjustment.position == -1
     assert adjustment.status == "new"
     assert adjustment.quantity == Decimal("1500.00")
-    assert adjustment.booking_date == date(
-        2026, 11, 2
-    )  # an export's first day is partial: dated on it
+    # An export lists its first day in full: dated the day before it.
+    assert adjustment.booking_date == date(2026, 11, 1)
     assert adjustment.description == "Opening balance adjustment"
     assert adjustment.instrument_id == gbp.id
     assert batch.counts["new"] == 3
@@ -426,9 +427,8 @@ async def test_gap_creates_adjustment(
     (adjustment,) = _adjustments(await _rows(session, await stage(profile, january)))
 
     assert adjustment.quantity == Decimal("-75.00")  # 1405.00 opening, 1480.00 in the ledger
-    assert adjustment.booking_date == date(
-        2027, 1, 5
-    )  # an export's first day is partial: dated on it
+    # The file's one row is on its last day, which it lists only in part: dated on it.
+    assert adjustment.booking_date == date(2027, 1, 5)
 
 
 async def test_older_statement_after_newer_realigns(
@@ -523,8 +523,8 @@ async def test_opening_from_ofx_ledgerbal(session: AsyncSession, run: Run, stage
 
     (adjustment,) = _adjustments(await _rows(session, batch))
     assert adjustment.quantity == Decimal("500.00")
-    # It lists 2-29 Nov in full, so its opening is the balance as 2 Nov starts.
-    assert adjustment.booking_date == date(2026, 11, 1)
+    # It lists 1-29 Nov in full, so its opening is the balance as 1 Nov starts.
+    assert adjustment.booking_date == date(2026, 10, 31)
     assert batch.warnings == []
     assert batch.statement is not None
     assert batch.statement.closing_balance == Decimal("2496.50")
@@ -937,6 +937,106 @@ async def test_typed_fields_stored(
     assert (row.bank_type, row.quantity) == ("Deposit", Decimal("50.00"))
 
 
+async def _tembo_batch(run: Run, stage: Stage, account_id: UUID) -> UUID:
+    tembo = await _profile(run, format="pdf", layout="tembo_statement")
+    rows = [
+        TemboRow("03/05/2027", "Deposit", "£50.00"),
+        TemboRow("10/05/2027", "Interest", "£1.00"),
+    ]
+    batch = await stage(tembo, tembo_pdf(TemboStatement([rows])), account_id=account_id)
+    return batch.id
+
+
+async def _tembo_state(session: AsyncSession, batch_id: UUID) -> tuple[Any, ...]:
+    b, s = models.ImportBatch, models.ImportStatement
+    session.expire_all()
+    found = await session.execute(
+        select(
+            b.covered_from,
+            b.covered_to,
+            b.complete_from,
+            b.complete_to,
+            s.period_from,
+            s.period_to,
+        )
+        .outerjoin(s, s.batch_id == b.id)
+        .where(b.id == batch_id)
+    )
+    return tuple(found.one())
+
+
+async def test_a_tembo_statement_lists_in_full_from_opening_to_the_day_before_valuation(
+    session: AsyncSession, run: Run, stage: Stage, make_account: MakeAccount
+) -> None:
+    """Owner, 2026-11-21: a Tembo statement lists everything from the account's opening;
+    valued on 1 Jun, it lists through 31 May."""
+    account = await make_account(name="Example Tembo", balance_mode="transactions")
+    state = await _tembo_state(session, await _tembo_batch(run, stage, account.id))
+    assert state == (
+        date(2027, 2, 3),
+        date(2027, 6, 1),
+        date(2027, 2, 3),
+        date(2027, 5, 31),
+        date(2027, 2, 3),
+        date(2027, 6, 1),
+    )
+
+
+async def test_0029_gives_tembo_batches_imported_before_their_full_history(
+    session: AsyncSession, run: Run, stage: Stage, make_account: MakeAccount
+) -> None:
+    """0029 gives a Tembo batch committed when only the days between its first and last row
+    counted what staging gives now. It leaves another bank's batch as it was, and a Tembo
+    batch whose printed dates don't hold its rows, which staging would now refuse: one
+    with a row before its Account open date, and one valued before it opened (its period
+    would run backwards)."""
+    tembo = [
+        await make_account(name=f"Example Tembo {n}", balance_mode="transactions") for n in range(3)
+    ]
+    batch_id, row_before_opening, valued_before_opening = [
+        await _tembo_batch(run, stage, account.id) for account in tembo
+    ]
+    columns = {"date": "Date", "description": ["Description"], "amount": "Amount"}
+    other = await stage(
+        await _csv_profile(run, columns=columns), HEADER + "10/11/2026,Coffee,-3.50\n"
+    )
+    now = await _tembo_state(session, batch_id)
+    other_now = await _tembo_state(session, other.id)
+
+    # As 0029 finds them: the rows' span, 3 to 10 May, and the days strictly between.
+    for found in (batch_id, row_before_opening, valued_before_opening):
+        await session.execute(
+            text(
+                "UPDATE finance.import_batches SET covered_from = '2027-05-03', "
+                "covered_to = '2027-05-10', complete_from = '2027-05-04', "
+                "complete_to = '2027-05-09' WHERE id = :b"
+            ),
+            {"b": found},
+        )
+        await session.execute(
+            text(
+                "UPDATE finance.import_statements SET period_from = '2027-05-03', "
+                "period_to = '2027-05-10' WHERE batch_id = :b"
+            ),
+            {"b": found},
+        )
+    # Valued on 1 Jun: opened on 5 May, after the row of 3 May; or on 2 Jun.
+    opened = {row_before_opening: date(2027, 5, 5), valued_before_opening: date(2027, 6, 2)}
+    for found, day in opened.items():
+        await session.execute(
+            text("UPDATE finance.import_statements SET account_opened_on = :o WHERE batch_id = :b"),
+            {"o": day, "b": found},
+        )
+    left = {b: await _tembo_state(session, b) for b in (row_before_opening, valued_before_opening)}
+    assert await _tembo_state(session, batch_id) != now
+    migration = _migration("0029_finance_tembo_full_history")
+    await session.execute(text(migration.PERIOD))
+    await session.execute(text(migration.COVERAGE))
+    assert await _tembo_state(session, batch_id) == now
+    assert await _tembo_state(session, other.id) == other_now
+    assert {b: await _tembo_state(session, b) for b in left} == left
+
+
 async def test_rows_keep_what_their_file_gave_the_time_to(
     session: AsyncSession, run: Run, stage: Stage, commit: Commit, make_account: MakeAccount
 ) -> None:
@@ -1002,6 +1102,79 @@ def _migration(name: str) -> Any:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+async def test_0028_marks_lemfi_interest_imported_before(
+    session: AsyncSession, run: Run, stage: Stage, commit: Commit, make_account: MakeAccount
+) -> None:
+    """0028 marks the interest payouts LemFi statements gave before rows knew they paid
+    interest, and takes them out of the bank transfers; no other row changes."""
+    lemfi = await _profile(run, format="pdf", layout="lemfi_statement")
+    account = await make_account(name="Example LemFi saver", balance_mode="transactions")
+    rows = [
+        LemfiRow("01 May, 2027", ("Savings Interest Payout",), paid_in="80.12"),
+        LemfiRow("10 May, 2027", ("Savings Funding",), paid_in="1,000.00"),
+    ]
+    content = lemfi_pdf(LemfiStatement([rows], savings=True, opening="100.00"))
+    batch = await stage(lemfi, content, account_id=account.id, default=None)
+    await commit(batch.id)
+    r, t = models.ImportRow, models.Transaction
+    state = (
+        select(r.description, r.interest, t.bank_transfer)
+        .join(t, t.id == r.transaction_id)
+        .where(r.batch_id == batch.id, r.kind == "statement")
+        .order_by(r.position)
+    )
+    assert [tuple(x) for x in await session.execute(state)] == [
+        ("Savings Interest Payout", True, False),
+        ("Savings Funding", False, True),
+    ]
+    # As 0028 finds them: no row marked, every transaction a bank transfer.
+    await session.execute(text("UPDATE finance.import_rows SET interest = false"))
+    await session.execute(
+        text(
+            "UPDATE finance.transactions AS t SET bank_transfer = true "
+            "FROM finance.import_rows AS r WHERE r.transaction_id = t.id AND r.batch_id = :b"
+        ),
+        {"b": batch.id},
+    )
+    migration = _migration("0028_finance_import_row_interest")
+    await session.execute(text(migration.BACKFILL_INTEREST))
+    await session.execute(text(migration.NO_TRANSFER))
+    session.expire_all()
+    assert [tuple(x) for x in await session.execute(state)] == [
+        ("Savings Interest Payout", True, False),
+        ("Savings Funding", False, True),
+    ]
+
+
+async def test_0028_gives_a_stored_lemfi_csv_profile_its_interest(
+    session: AsyncSession, run: Run
+) -> None:
+    """A profile created from the LemFi CSV catalog entry before rows knew interest stores
+    no interest descriptions: 0028 adds them, as an update, and leaves other profiles."""
+    [entry] = [e for e in CATALOG if (e.institution, e.label) == ("LemFi", "CSV")]
+    stored = entry.config.model_dump(mode="json", exclude={"interest_descriptions"})
+    lemfi = await _profile(run, **stored)
+    other = await _csv_profile(run)
+    p = models.ImportProfile
+    state = select(p.id, p.config, p.version).where(p.id.in_([lemfi.id, other.id]))
+
+    async def read() -> dict[UUID, tuple[Any, int]]:
+        session.expire_all()
+        return {i: (c, v) for i, c, v in await session.execute(state)}
+
+    # Profiles created now store the default; as 0028 finds one, it has none.
+    await session.execute(
+        text("UPDATE finance.import_profiles SET config = config - 'interest_descriptions'")
+    )
+    before = await read()
+    await session.execute(text(_migration("0028_finance_import_row_interest").PROFILES))
+    after = await read()
+    config, version = after[lemfi.id]
+    assert config["interest_descriptions"] == ["Savings Interest Payout"]
+    assert version == before[lemfi.id][1] + 1
+    assert after[other.id] == before[other.id]
 
 
 async def test_rows_told_apart_by_their_time(run: Run, stage: Stage, commit: Commit) -> None:
@@ -1086,7 +1259,7 @@ async def test_covered_range_includes_rows_outside_the_period(
 ) -> None:
     """A file covers its stated period and every day it has a row on (OFX's DTSTART/DTEND
     don't bound its rows the way a PDF's period does). An export may be taken partway
-    through a day, so it lists in full only the days between its first and last."""
+    through a day, so it lists in full every day but its last."""
     profile = await _profile(run, format="ofx")
     content = _ofx(
         [("20261120", "-3.50", "A"), ("20261127", "-1.00", "B"), ("20261203", "-2.00", "C")],
@@ -1106,7 +1279,7 @@ async def test_covered_range_includes_rows_outside_the_period(
     assert tuple(covered) == (
         date(2026, 11, 20),
         date(2026, 12, 3),
-        date(2026, 11, 21),
+        date(2026, 11, 20),
         date(2026, 12, 2),
     )
 
@@ -1159,6 +1332,163 @@ def test_statement_lists_in_full_only_the_days_before_it_was_made(
     coverage = staging._covered(statement, [])  # pyright: ignore[reportPrivateUsage]
     assert coverage.covered == (date(2026, 10, 1), date(2026, 11, 12))
     assert coverage.complete == complete
+
+
+@pytest.mark.parametrize(
+    ("period", "filtered", "complete"),
+    [
+        # Every day in full but the last, which the export may have been taken partway through.
+        ((date(2026, 10, 1), date(2026, 10, 31)), False, (date(2026, 10, 1), date(2026, 10, 30))),
+        ((date(2026, 10, 1), date(2026, 10, 2)), False, (date(2026, 10, 1), date(2026, 10, 1))),
+        ((date(2026, 10, 1), date(2026, 10, 1)), False, (None, None)),
+        # Rows left out by include_only still list no day in full.
+        ((date(2026, 10, 1), date(2026, 10, 31)), True, (None, None)),
+    ],
+)
+def test_an_export_lists_all_but_its_last_day(
+    period: tuple[date, date], filtered: bool, complete: tuple[date | None, date | None]
+) -> None:
+    statement = ParsedStatement(rows=[], period=period)
+    rows = [staging._Row(0, "skipped", {})] if filtered else []  # pyright: ignore[reportPrivateUsage]
+    coverage = staging._covered(statement, rows)  # pyright: ignore[reportPrivateUsage]
+    assert coverage.covered == period
+    assert coverage.complete == complete
+
+
+async def _catalog_profile(run: Run, institution: str, label: str) -> ImportProfileRecord:
+    [entry] = [e for e in CATALOG if (e.institution, e.label) == (institution, label)]
+    return await _profile(run, **entry.config.model_dump(mode="json"))
+
+
+async def _complete(session: AsyncSession, batch: staging.ImportBatchRecord) -> tuple[Any, ...]:
+    b = models.ImportBatch
+    found = await session.execute(select(b.complete_from, b.complete_to).where(b.id == batch.id))
+    return tuple(found.one())
+
+
+async def test_a_single_date_csv_export_lists_its_first_day_in_full(
+    session: AsyncSession, run: Run, stage: Stage
+) -> None:
+    """Spec §8.3 of the account type catalog (owner, 2026-11-27): a file never starts partway
+    through a day, so only an export's last day may be partial."""
+    profile = await _catalog_profile(run, "HSBC UK", "CSV (transaction list)")
+    content = "".join(f"{day:02}/11/2026,Example Payee,-1.00\n" for day in range(10, 0, -1))
+    batch = await stage(profile, content)
+    assert await _complete(session, batch) == (date(2026, 11, 1), date(2026, 11, 9))
+
+
+async def test_a_started_date_keeps_an_exports_first_day_partial(
+    session: AsyncSession, run: Run, stage: Stage
+) -> None:
+    """Revolut books a row on its completed date but may pick rows by their started date, so
+    one started the day before and completed on the first day may be missing."""
+    profile = await _catalog_profile(run, "Revolut Current", "CSV")
+    assert isinstance(profile.config, CsvProfileConfig)
+    assert profile.config.columns.started_at is not None
+    header = (
+        "Type,Product,Started Date,Completed Date,Description,Amount,Fee,Currency,State,Balance\n"
+    )
+    content = header + "".join(
+        f"Transfer,Current,2026-11-{day:02} 10:00:00,2026-11-{day:02} 10:00:00,Example Payee,"
+        f"-1.00,0.00,GBP,COMPLETED,{100 - day}.00\n"
+        for day in range(1, 11)
+    )
+    batch = await stage(profile, content)
+    assert await _complete(session, batch) == (date(2026, 11, 2), date(2026, 11, 9))
+
+
+@pytest.mark.parametrize(
+    ("start", "first"),
+    [
+        ("20261101", date(2026, 11, 1)),
+        ("20261101000000", date(2026, 11, 1)),
+        # DTSTART partway through 1 Nov (an incremental download starting at noon): the
+        # period is read by its dates, so 1 Nov is listed only in part (spec §8.3).
+        ("20261101120000", date(2026, 11, 2)),
+    ],
+)
+async def test_an_ofx_lists_from_its_start_to_the_day_before_its_last(
+    session: AsyncSession, run: Run, stage: Stage, start: str, first: date
+) -> None:
+    profile = await _profile(run, format="ofx")
+    content = _ofx(
+        [("20261105", "-3.50", "A"), ("20261108", "-1.00", "B")],
+        start=start,
+        end="20261110",
+    )
+    batch = await stage(profile, content, filename="statement.ofx")
+    assert await _complete(session, batch) == (first, date(2026, 11, 9))
+
+
+def test_a_period_starting_mid_day_lists_from_the_day_after_its_start() -> None:
+    """Even with a row before it: DTSTART's day is listed only in part, and nothing vouches
+    for the days before it."""
+    period = (date(2026, 11, 1), date(2026, 11, 10))
+    statement = ParsedStatement(rows=[], period=period, period_starts_mid_day=True)
+    early = ParsedRow(
+        position=0,
+        booking_date=date(2026, 10, 30),
+        occurred_at=None,
+        description="Example Payee",
+        quantity=Decimal("-2.00"),
+        fee=Decimal(0),
+        currency=None,
+        balance=None,
+        external_id=None,
+        bank_type=None,
+        raw={},
+    )
+    row = staging._Row(0, "new", {}, early, instrument_id=UUID(int=1))  # pyright: ignore[reportPrivateUsage]
+    rows = [row]
+    coverage = staging._covered(statement, rows)  # pyright: ignore[reportPrivateUsage]
+    assert coverage.covered == (date(2026, 10, 30), date(2026, 11, 10))
+    assert coverage.complete == (date(2026, 11, 2), date(2026, 11, 9))
+
+
+@pytest.mark.parametrize(
+    ("days", "complete"),
+    [
+        ([date(2026, 11, 1), date(2026, 11, 2)], (date(2026, 11, 1), date(2026, 11, 1))),
+        # Its one day is its last, which may be partial.
+        ([date(2026, 11, 1)], (None, None)),
+    ],
+)
+async def test_a_short_export_lists_all_but_its_last_day(
+    session: AsyncSession,
+    run: Run,
+    stage: Stage,
+    days: list[date],
+    complete: tuple[date | None, date | None],
+) -> None:
+    profile = await _csv_profile(
+        run, columns={"date": "Date", "description": ["Description"], "amount": "Amount"}
+    )
+    content = HEADER + "".join(f"{day:%d/%m/%Y},Example Payee,-1.00\n" for day in days)
+    batch = await stage(profile, content)
+    assert await _complete(session, batch) == complete
+
+
+async def test_an_export_whose_first_day_misses_a_committed_row_is_refused(
+    run: Run, stage: Stage, commit: Commit
+) -> None:
+    """Spec §8.3 of the account type catalog: a plain export lists its first day in full,
+    so a committed row of that day it doesn't list contradicts it (Decision 16 the other
+    way), as one starting partway through the day used to be let off."""
+    profile = await _csv_profile(
+        run, columns={"date": "Date", "description": ["Description"], "amount": "Amount"}
+    )
+    earlier = HEADER + (
+        "19/11/2026,Pay,100.00\n20/11/2026,Coffee,-3.00\n20/11/2026,Cafe,-5.00\n"
+        "21/11/2026,Shop,-1.00\n"
+    )
+    await commit((await stage(profile, earlier, filename="a.csv")).id)
+
+    later = HEADER + "20/11/2026,Cafe,-5.00\n22/11/2026,Bus,-1.00\n"
+    with pytest.raises(
+        ImportNotAllowedError,
+        match=r"a\.csv has -3\.00 on 2026-11-20, which this file doesn't list",
+    ):
+        await stage(profile, later, filename="b.csv")
 
 
 async def test_duplicate_that_breaks_the_balance_chain_is_an_error(

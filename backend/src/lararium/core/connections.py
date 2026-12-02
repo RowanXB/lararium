@@ -9,9 +9,9 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
-from uuid import UUID
+from uuid import UUID, uuid4
 
-from sqlalchemy import ColumnElement, Text, bindparam, func, select, update
+from sqlalchemy import ColumnElement, Text, bindparam, case, delete, func, select, update
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -243,6 +243,29 @@ async def transition_status(
     return previous
 
 
+async def set_cursor(
+    ctx: CommandContext, connection_id: UUID, cursor: JSONValue
+) -> ConnectionRecord:
+    """Replace the cursor without recording a sync (a connector's first knowledge of its
+    account, written when the connection is made)."""
+    return await _update(ctx, connection_id, cursor=cursor)
+
+
+async def merge_cursor(
+    ctx: CommandContext, connection_id: UUID, values: Mapping[str, JSONValue]
+) -> ConnectionRecord:
+    """Set the given top-level keys of the cursor, leaving every other key as it is. The merge
+    happens in the UPDATE itself, on the row as it is then, so a writer of a few keys (an
+    upload's flags) never undoes another's (a sync's history markers)."""
+    # A cursor that is not an object (none yet, or JSON null) starts empty.
+    cursor: Any = case(
+        (func.jsonb_typeof(Connection.cursor) == "object", Connection.cursor),
+        else_=bindparam(None, {}, type_=JSONB),
+    )
+    cursor = cursor.op("||", return_type=JSONB)(bindparam(None, dict(values), type_=JSONB))
+    return await _update(ctx, connection_id, cursor=cursor)
+
+
 async def record_sync_success(
     ctx: CommandContext, connection_id: UUID, cursor: JSONValue
 ) -> ConnectionRecord:
@@ -254,6 +277,11 @@ async def record_sync_success(
         last_error=None,
         consecutive_failures=0,
     )
+
+
+async def reset_failures(ctx: CommandContext, connection_id: UUID) -> ConnectionRecord:
+    """Forget the failures in a row, for the owner's fix of what failed (a key replaced)."""
+    return await _update(ctx, connection_id, consecutive_failures=0)
 
 
 async def record_sync_failure(ctx: CommandContext, connection_id: UUID, error: str) -> int:
@@ -298,6 +326,24 @@ async def update_config(
     if remove:
         config = config.op("-", return_type=JSONB)(bindparam(None, list(remove), type_=ARRAY(Text)))
     return await _update(ctx, connection_id, config=config)
+
+
+# Set when the owner asks for a sync, removed by the next sync that succeeds: it survives a
+# failed one, and whichever queued job runs it sees the request. Each request is a new token,
+# so a sync removes only the one it saw (`settle_sync_request`), not one made while it ran.
+SYNC_REQUESTED_KEY = "sync_requested"
+
+
+async def request_sync(ctx: CommandContext, connection_id: UUID) -> None:
+    """Record that the owner asked for a sync of this connection."""
+    await update_config(ctx, connection_id, {SYNC_REQUESTED_KEY: str(uuid4())})
+
+
+async def settle_sync_request(ctx: CommandContext, connection_id: UUID, seen: JSONValue) -> None:
+    """Remove the request a sync saw when it started, unless a newer one replaced it."""
+    current = (await lock_connection(ctx, connection_id)).config.get(SYNC_REQUESTED_KEY)
+    if current == seen:
+        await update_config(ctx, connection_id, remove=[SYNC_REQUESTED_KEY])
 
 
 OAUTH_STATE_KEY = "oauth_state"
@@ -383,6 +429,17 @@ async def store_credential(
     ctx.record_change(
         f"credential:{connection_id}:{purpose}", {"expires_at": _optional_iso(expires_at)}
     )
+
+
+async def delete_credential(ctx: CommandContext, connection_id: UUID, purpose: str) -> None:
+    """Remove a stored credential, if there is one."""
+    removed = await ctx.session.scalar(
+        delete(Credential)
+        .where(Credential.connection_id == connection_id, Credential.purpose == purpose)
+        .returning(Credential.purpose)
+    )
+    if removed is not None:
+        ctx.record_change(f"credential:{connection_id}:{purpose}", {"deleted": True})
 
 
 async def load_credential(

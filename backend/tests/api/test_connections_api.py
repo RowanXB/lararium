@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
+from fastapi import Request
 from procrastinate.testing import InMemoryConnector
 from pydantic import SecretStr
 from sqlalchemy import text
@@ -28,7 +29,6 @@ from lararium.core.connections import (
     update_config,
 )
 from lararium.core.connectors import BACKFILL_FAILED
-from lararium.deps import get_session, get_session_factory
 from lararium.modules.finance import connections_api
 from lararium.modules.finance.monzo import sync as monzo_sync
 from lararium.modules.finance.monzo.client import MonzoClient
@@ -36,6 +36,7 @@ from lararium.worker import jobs
 from lararium.worker.app import procrastinate_app
 
 from ..finance.monzo.fixtures import make_account, make_balance, make_pot, make_transaction
+from .overrides import use_session
 
 KEY = bytes(range(32))
 OWNER = {"Tailscale-User-Login": "me@example.com"}
@@ -167,6 +168,12 @@ def queue() -> Any:
         yield app.connector
 
 
+# Module-level and fed through app.state, for the reason given in tests/api/overrides.py.
+async def _test_http(request: Request) -> AsyncIterator[httpx.AsyncClient]:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(request.app.state.monzo)) as http:
+        yield http
+
+
 async def _client(
     settings: Settings,
     session: AsyncSession,
@@ -175,15 +182,8 @@ async def _client(
 ) -> AsyncIterator[httpx.AsyncClient]:
     app = create_app(settings)
 
-    async def _test_session() -> AsyncIterator[AsyncSession]:
-        yield session
-
-    async def _test_http() -> AsyncIterator[httpx.AsyncClient]:
-        async with httpx.AsyncClient(transport=httpx.MockTransport(monzo)) as http:
-            yield http
-
-    app.dependency_overrides[get_session] = _test_session
-    app.dependency_overrides[get_session_factory] = lambda: sessions
+    use_session(app, session, sessions)
+    app.state.monzo = monzo
     app.dependency_overrides[connections_api.get_http] = _test_http
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -269,6 +269,8 @@ async def test_create_connection_hides_secret(api, session) -> None:
         "warnings",
         "redirect_uri",
         "webhook_enabled",
+        "binance",
+        "bitcoin",
     }
 
 
@@ -494,6 +496,25 @@ async def test_sync_now_and_disable(api, session, queue) -> None:
     assert (disabled.status_code, disabled.json()["status"]) == (200, "disabled")
     assert missing.status_code == 404
     assert missing.json()["detail"]["error"] == "connection_not_found"
+
+
+async def test_sync_now_tells_the_sync_the_owner_asked(api, session, queue) -> None:
+    created = await _create(api)
+
+    synced = await api.post(f"/api/v1/connections/{created['id']}/sync", headers=OWNER)
+
+    assert synced.status_code == 202
+    connection = await get_connection(session, uuid.UUID(created["id"]))
+    assert connection.config.get("sync_requested") is not None
+    audited = (
+        await session.execute(
+            text(
+                "select actor_type, args from core.audit_log"
+                " where command = 'sync_connection_now' order by id desc limit 1"
+            )
+        )
+    ).one()
+    assert (audited.actor_type, audited.args) == ("user", {"connection_id": created["id"]})
 
 
 async def _authorising(api: httpx.AsyncClient) -> str:
@@ -852,9 +873,34 @@ def test_connection_operation_ids() -> None:
         ("get", "/api/v1/connections/oauth/monzo/callback"): "monzo_oauth_callback",
         ("post", "/api/v1/connections/{connection_id}/sync"): "sync_connection_now",
         ("post", "/api/v1/connections/{connection_id}/disable"): "disable_connection",
+        ("post", "/api/v1/connections/binance"): "create_binance_connection",
+        ("put", "/api/v1/connections/{connection_id}/binance"): "update_binance_connection",
+        ("post", "/api/v1/connections/bitcoin"): "create_bitcoin_connection",
+        ("post", "/api/v1/connections/bitcoin/preview"): "preview_bitcoin_wallet",
+        ("patch", "/api/v1/connections/{connection_id}/bitcoin/gaps"): "update_bitcoin_gaps",
         ("post", "/api/v1/connections/ibkr"): "create_ibkr_connection",
         ("put", "/api/v1/connections/{connection_id}/ibkr"): "update_ibkr_connection",
+        ("post", "/api/v1/connections/trading212"): "create_trading212_connection",
+        (
+            "put",
+            "/api/v1/connections/{connection_id}/trading212",
+        ): "update_trading212_connection",
         ("post", "/api/v1/connections/{connection_id}/ibkr-statement"): "upload_ibkr_statement",
+        ("post", "/api/v1/connections/etoro"): "create_etoro_connection",
+        ("put", "/api/v1/connections/{connection_id}/etoro"): "update_etoro_connection",
+        (
+            "post",
+            "/api/v1/connections/{connection_id}/etoro-statement",
+        ): "upload_etoro_statement",
+        (
+            "post",
+            "/api/v1/connections/{connection_id}/trading212-export",
+        ): "upload_trading212_export",
+        ("get", "/api/v1/connections/{connection_id}/reviews"): "list_source_reviews",
+        (
+            "post",
+            "/api/v1/connections/{connection_id}/reviews/{review_id}/resolve",
+        ): "resolve_source_review",
     }
     schema = spec["components"]["schemas"]["MonzoConnectionCreate"]
     assert schema["properties"]["client_secret"]["writeOnly"] is True

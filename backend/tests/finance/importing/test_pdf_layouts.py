@@ -608,6 +608,7 @@ def test_tembo_rows_and_summary() -> None:
         (date(2027, 5, 31), "Interest Adjustment", Decimal("-0.02"), Decimal("44.60")),
     ]
     assert [r.description for r in rows] == [r.bank_type for r in rows]
+    assert [r.interest for r in rows] == [False, False, True, True]
     assert {r.currency for r in rows} == {"GBP"}
     assert rows[1].raw == {
         "Date": "10/05/2027",
@@ -615,9 +616,11 @@ def test_tembo_rows_and_summary() -> None:
         "Amount": "£5.50",
         "Balance": "£44.50",
     }
-    assert statement.period == (date(2027, 5, 3), date(2027, 5, 31))
-    # Made on demand, it may stop partway through its last day.
-    assert not statement.period_complete
+    # Everything from the account's opening to the day it is made.
+    assert (statement.period, statement.period_complete) == (
+        (date(2027, 2, 3), date(2027, 6, 1)),
+        True,
+    )
     assert statement.account == StatementAccount(
         account_reference="ACC-EX01AB-CD23EF",
         account_type="Regular Saver",
@@ -627,12 +630,14 @@ def test_tembo_rows_and_summary() -> None:
     assert statement.currency == "GBP"
     # The Plan value: undated, as the last day may not be listed in full.
     assert (statement.closing_balance, statement.closing_balance_date) == (Decimal("44.60"), None)
-    # Tembo prints no opening balance and no totals: nothing is stored for them.
-    assert (statement.opening_balance, statement.money_in, statement.money_out) == (
-        None,
-        None,
-        None,
-    )
+    # Tembo prints no opening balance and no totals, not even of its interest: nothing is
+    # stored for them, and the summary check skips them.
+    assert (
+        statement.opening_balance,
+        statement.money_in,
+        statement.money_out,
+        statement.interest,
+    ) == (None, None, None, None)
     assert (statement.payments_in, statement.payments_out) == (None, None)
     assert (statement.available_balance, statement.available_balance_date) == (
         Decimal("44.60"),
@@ -640,6 +645,29 @@ def test_tembo_rows_and_summary() -> None:
     )
     assert statement.document_date == date(2027, 6, 1)
     assert statement.account_opened_on == date(2027, 2, 3)
+
+
+def test_tembo_lists_everything_from_opening_to_valuation() -> None:
+    """Owner, 2026-11-21: a Tembo statement lists everything from the account's opening to
+    the day it is made, whatever days its rows fall on."""
+    rows = [TemboRow("03/02/2027", "Deposit", "£50.00")]
+    statement = _tembo(TemboStatement(pages=[rows], opened="03/02/2027", valued="01/06/2027"))
+    assert (statement.period, statement.period_complete) == (
+        (date(2027, 2, 3), date(2027, 6, 1)),
+        True,
+    )
+    assert statement.closing_balance_date is None
+
+
+@pytest.mark.parametrize(
+    ("opened", "valued"), [(None, "01/06/2027"), ("03/02/2027", None), (None, None)]
+)
+def test_tembo_without_an_opening_or_valuation_date_keeps_the_rows_span(
+    opened: str | None, valued: str | None
+) -> None:
+    statement = _tembo(TemboStatement(pages=[TEMBO_ROWS], opened=opened, valued=valued))
+    assert statement.period == (date(2027, 5, 3), date(2027, 5, 31))
+    assert statement.period_complete is False
 
 
 def test_tembo_available_to_withdraw_is_its_own_field() -> None:
@@ -1220,8 +1248,14 @@ def test_revolut_savings_rows_and_summary() -> None:
         (date(2027, 10, 2), "Gross Interest", Decimal("0.10"), Decimal("1300.22")),
     ]
     assert rows[0].description == "Deposit"
+    assert [row.interest for row in rows] == [False, True, False, True]
     assert statement.period == (date(2027, 10, 1), date(2027, 10, 31))
-    assert (statement.money_in, statement.money_out) == (Decimal("1000.22"), Decimal("200.00"))
+    # The interest paid is totalled apart from money in, as the summary prints it.
+    assert (statement.money_in, statement.money_out, statement.interest) == (
+        Decimal("1000.00"),
+        Decimal("200.00"),
+        Decimal("0.22"),
+    )
     assert (statement.opening_balance, statement.closing_balance) == (
         Decimal("500.00"),
         Decimal("1300.22"),

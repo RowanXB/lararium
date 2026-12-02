@@ -13,10 +13,12 @@ from lararium.modules.finance.importing.profiles import (
     AmountFormat,
     CsvColumns,
     CsvProfileConfig,
+    OfxProfileConfig,
     ProfileConfig,
     create_profile,
     get_profile,
     is_bank_transfer,
+    is_card_payment,
     list_profiles,
     update_profile,
 )
@@ -86,6 +88,16 @@ def test_timezone_and_filters_validated() -> None:
             PROFILE_CONFIG.validate_python(_csv(timezone=timezone))
     with pytest.raises(ValidationError):
         PROFILE_CONFIG.validate_python(_csv(include_only={"State": []}))
+
+
+def test_a_period_file_name_pattern_needs_both_groups_and_must_compile() -> None:
+    pattern = r"from_(?P<start>\d{4}-\d{2}-\d{2})_to_(?P<end>\d{4}-\d{2}-\d{2})"
+    config = PROFILE_CONFIG.validate_python(_csv(period_from_filename=pattern))
+    assert config.period_from_filename == pattern
+    assert PROFILE_CONFIG.validate_python(_csv()).period_from_filename is None
+    for refused in [r"from_(?P<start>.+)", r"to_(?P<end>.+)", r"(.+)_(.+)", r"(?P<start>[", ""]:
+        with pytest.raises(ValidationError):
+            PROFILE_CONFIG.validate_python(_csv(period_from_filename=refused))
 
 
 def test_header_names_need_no_header_row() -> None:
@@ -271,3 +283,12 @@ def test_currency_set_once_or_by_column() -> None:
     columns = {"date": "Date", "description": ["D"], "amount": "A", "currency": "Currency"}
     with pytest.raises(ValidationError, match="not both"):
         PROFILE_CONFIG.validate_python(_csv(columns=columns, currency="GBP"))
+
+
+def test_a_card_number_or_a_card_payment_type_is_a_card_payment() -> None:
+    assert is_card_payment(["VIS"], "VIS", None)
+    assert is_card_payment(["VIS"], " VIS ", None)
+    assert is_card_payment([], None, "123456******1234")
+    assert not is_card_payment(["VIS"], "CHQ", None)
+    assert not is_card_payment([], None, None)
+    assert OfxProfileConfig(format="ofx").card_payment_types == ["POS"]

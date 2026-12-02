@@ -292,7 +292,7 @@ async def test_tembo_account_reference_checked(
     june = [TemboRow("03/06/2027", "Deposit", "£50.00")]
 
     def pdf(rows: list[TemboRow], account_no: str) -> bytes:
-        return tembo_pdf(TemboStatement(pages=[rows], account_no=account_no))
+        return tembo_pdf(TemboStatement(pages=[rows], account_no=account_no, opened=None))
 
     first = await stage(profile, pdf(may, "ACC-EX01AB-001234"), account_id=account, default=None)
     # Staged before the first commits: only commit's recheck can see the other account.
@@ -304,11 +304,11 @@ async def test_tembo_account_reference_checked(
         await stage(profile, pdf(june, "ACC-EX01AB-005678"), account_id=account, default=None)
 
 
-async def test_tembo_lists_only_the_days_between_its_first_and_last_in_full(
+async def test_tembo_lists_everything_from_opening_to_the_day_before_valuation_in_full(
     session: AsyncSession, run: Run, stage: Stage, make_account: MakeAccount
 ) -> None:
-    """Review: a statement is made on demand, and one made on its last row's day took that
-    day as listed in full, so a later row that day in the next statement was an error."""
+    """Owner, 2026-11-21: a statement lists everything from the account's opening; made on
+    1 Jun it lists through 31 May, whatever days its rows fall on."""
     account = (await make_account(name="Example Tembo", balance_mode="transactions")).id
     profile = await _profile(run, format="pdf", layout="tembo_statement")
     rows = [
@@ -321,8 +321,8 @@ async def test_tembo_lists_only_the_days_between_its_first_and_last_in_full(
     )
     stored = await session.get(models.ImportBatch, batch.id)
     assert stored is not None
-    assert (stored.complete_from, stored.complete_to) == (date(2027, 5, 4), date(2027, 5, 30))
-    # Its Plan value is no end-of-day balance of a day it may not list in full.
+    assert (stored.complete_from, stored.complete_to) == (date(2027, 2, 3), date(2027, 5, 31))
+    # Its Plan value is no end-of-day balance: the day it was made isn't listed in full.
     assert batch.statement is not None
     assert batch.statement.closing_balance == Decimal("65.00")
     assert batch.statement.closing_balance_date is None
@@ -453,9 +453,8 @@ async def test_rollback_realigns_adjustments(
 
     (adjustment,) = _adjustments(await _rows(session, december))
     assert (adjustment.status, adjustment.quantity) == ("committed", Decimal("1480.00"))
-    assert adjustment.booking_date == date(
-        2026, 12, 1
-    )  # an export's first day is partial: dated on it
+    # December's one row is on its last day, which it lists only in part: dated on it.
+    assert adjustment.booking_date == date(2026, 12, 1)
     assert adjustment.position == -1
     assert await _balance(session, account.id) == Decimal("1450.00")
 
@@ -590,15 +589,16 @@ async def test_row_newly_on_a_partly_listed_day_at_commit_is_stale(
     session: AsyncSession, stage: Stage, commit: Commit, csv_profile: ImportProfileRecord
 ) -> None:
     """Second review: a file committed after staging made a row overlap a day it lists only
-    in part, and commit posted it without the review its note asks for."""
-    later = await stage(csv_profile, HEADER + "05/11/2026,Lunch,-8.00\n07/11/2026,Shop,-1.00\n")
+    in part, and commit posted it without the review its note asks for. The later file has
+    one row, on its last day, so it lists no day in full itself."""
+    later = await stage(csv_profile, HEADER + "05/11/2026,Lunch,-8.00\n")
     morning = HEADER + "01/11/2026,Pay,100.00\n03/11/2026,Coffee,-3.00\n05/11/2026,Bus,-2.00\n"
     await commit((await stage(csv_profile, morning)).id)
 
     with pytest.raises(ImportBatchStaleError):
         await commit(later.id)
-    restaged = await stage(csv_profile, HEADER + "05/11/2026,Lunch,-8.00\n07/11/2026,Shop,-1.00\n")
-    first, _ = await _rows(session, restaged)
+    restaged = await stage(csv_profile, HEADER + "05/11/2026,Lunch,-8.00\n")
+    (first,) = await _rows(session, restaged)
     assert first.note is not None and "only in part" in first.note
     await commit(restaged.id)
 
@@ -1088,14 +1088,23 @@ async def test_partial_first_day_counts_the_earlier_rows_of_that_day(
     session: AsyncSession, run: Run, stage: Stage, commit: Commit, account: AccountRecord
 ) -> None:
     """An export starting partway through a day: the walk left out another file's earlier
-    rows that day, posting a -5.00 adjustment on top of the -5.00 row (ledger 979.00)."""
-    profile = await _csv_profile(run)
-    first = BALANCE_HEADER + (
-        "19/11/2026,Pay,1000.00,1000.00\n20/11/2026,Shop,-5.00,995.00\n"
-        "20/11/2026,Cafe,-10.00,985.00\n"
+    rows that day, posting a -5.00 adjustment on top of the -5.00 row (ledger 979.00). Only
+    an export whose rows carry a started date lists its first day in part (account type
+    catalog design §8.3)."""
+    profile = await _csv_profile(
+        run, columns=BALANCE_COLUMNS | {"started_at": "Started"}, date_format="%d/%m/%Y %H:%M"
+    )
+    header = "Date,Started,Description,Amount,Balance\n"
+    first = header + (
+        "19/11/2026 09:00,19/11/2026 09:00,Pay,1000.00,1000.00\n"
+        "20/11/2026 09:00,20/11/2026 09:00,Shop,-5.00,995.00\n"
+        "20/11/2026 10:00,20/11/2026 10:00,Cafe,-10.00,985.00\n"
     )
     await commit((await stage(profile, first, filename="a.csv")).id)
-    later = BALANCE_HEADER + "20/11/2026,Cafe,-10.00,985.00\n21/11/2026,Bus,-1.00,984.00\n"
+    later = header + (
+        "20/11/2026 10:00,20/11/2026 10:00,Cafe,-10.00,985.00\n"
+        "21/11/2026 09:00,21/11/2026 09:00,Bus,-1.00,984.00\n"
+    )
     staged = await stage(profile, later, filename="b.csv")
     assert [row.kind for row in await _rows(session, staged)] == ["statement", "statement"]
     await commit(staged.id)
@@ -1192,7 +1201,8 @@ async def test_adjustment_is_dated_before_days_a_file_without_an_opening_lists(
     csv = BALANCE_HEADER + "10/03/2027,Shop,-5.00,945.00\n31/03/2027,Shop,-1.00,944.00\n"
     staged = await stage(await _csv_profile(run), csv, filename="c.csv")
     (adjustment,) = _adjustments(await _rows(session, staged))
-    assert (adjustment.quantity, adjustment.booking_date) == (Decimal("999.00"), date(2027, 2, 1))
+    # The QIF lists 1 Feb in full too, so the opening is carried through it from 31 Jan.
+    assert (adjustment.quantity, adjustment.booking_date) == (Decimal("999.00"), date(2027, 1, 31))
     await commit(staged.id)
     assert await _balance_after(session, staged.account_id, date(2027, 2, 20)) == Decimal("950.00")
     assert await _balance_after(session, staged.account_id, date(2027, 3, 31)) == Decimal("944.00")
@@ -1246,14 +1256,16 @@ async def test_repeated_balance_rows_are_each_a_transaction(
 async def test_repeated_balance_row_mistaken_across_exports_is_flagged(
     session: AsyncSession, run: Run, stage: Stage, commit: Commit, account: AccountRecord
 ) -> None:
-    """The cost of the 2026-11-19 ruling: an export starting partway through a day can list
-    the day's second identical row first, and its key is then the earlier export's first
-    one. It is taken as that row's duplicate, but the export's balances then disagree with
-    the ledger, so the export is refused rather than the row silently lost."""
+    """The cost of the 2026-11-19 ruling: an export lacking a day's first row lists the
+    day's second identical row first, and its key is then the earlier export's first one.
+    A file never starts partway through a day (account type catalog design §8.3), so its
+    first day counts as listed in full and the row is taken as that row's duplicate; the
+    export's balances then disagree with the ledger, so it is refused rather than the row
+    silently lost."""
     profile = await _csv_profile(run)
     early = BALANCE_HEADER + "19/11/2026,Pay,100.00,100.00\n20/11/2026,From savings,10.00,110.00\n"
     await commit((await stage(profile, early, filename="a.csv")).id)
-    # Taken later: from partway through 20 Nov, after the payment that followed.
+    # Its 20 Nov lacks the day's first row, the transfer the earlier export ends on.
     late = BALANCE_HEADER + (
         "20/11/2026,Shop,-10.00,100.00\n20/11/2026,From savings,10.00,110.00\n"
         "21/11/2026,Bus,-1.00,109.00\n"
@@ -1264,3 +1276,56 @@ async def test_repeated_balance_row_mistaken_across_exports_is_flagged(
     ):
         await stage(profile, late, filename="b.csv")
     assert await _balance(session, account.id) == Decimal("110.00")
+
+
+_TYPED_COLUMNS = {
+    "date": "Date",
+    "type": "Type",
+    "description": ["Description"],
+    "amount": "Amount",
+}
+
+
+async def _refunds(session: AsyncSession, batch_id: UUID) -> list[tuple[str, bool]]:
+    r, t = models.ImportRow, models.Transaction
+    found = await session.execute(
+        select(r.description, t.refund)
+        .join(t, t.id == r.transaction_id)
+        .where(r.batch_id == batch_id, r.kind == "statement")
+        .order_by(r.position)
+    )
+    return [(description, refund) for description, refund in found]
+
+
+async def test_a_positive_card_row_commits_as_a_refund(
+    session: AsyncSession, run: Run, stage: Stage, commit: Commit
+) -> None:
+    profile = await _csv_profile(run, columns=_TYPED_COLUMNS, card_payment_types=["VIS"])
+    content = (
+        "Date,Type,Description,Amount\n"
+        "10/11/2026,VIS,Shop refund,60.00\n"
+        "11/11/2026,VIS,Shop,-100.00\n"
+        "12/11/2026,CHQ,Cheque in,25.00\n"
+    )
+    batch = await commit((await stage(profile, content)).id)
+
+    assert await _refunds(session, batch.id) == [
+        ("Shop refund", True),
+        ("Shop", False),
+        ("Cheque in", False),
+    ]
+
+
+async def test_a_card_number_marks_a_refund_whatever_its_type(
+    session: AsyncSession, run: Run, stage: Stage, commit: Commit
+) -> None:
+    profile = await _csv_profile(run, columns=_TYPED_COLUMNS)
+    content = "Date,Type,Description,Amount\n10/11/2026,,Shop refund,60.00\n"
+    batch = await stage(profile, content)
+    r = models.ImportRow
+    await session.execute(
+        update(r).where(r.batch_id == batch.id).values(card_number="123456******1234")
+    )
+    await commit(batch.id)
+
+    assert await _refunds(session, batch.id) == [("Shop refund", True)]

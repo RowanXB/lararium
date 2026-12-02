@@ -38,6 +38,7 @@ from lararium.modules.finance.money import require_amount, to_plain_str, toleran
 
 TransactionStatus = Literal["pending", "booked", "inferred", "confirmed", "void"]
 TransactionOrigin = Literal["connector", "manual", "inference", "rule"]
+IncomeKind = Literal["interest", "dividend", "share_lending", "reward"]
 
 
 @dataclass(frozen=True)
@@ -61,6 +62,14 @@ class CounterpartyFields:
     name: str | None = None
     reference: str | None = None  # the payment reference
     bank_transfer: bool = False  # the source marks it a payment between bank accounts
+    # Its bank account's number, when the source gives it without a sort code: the record
+    # names the own account registered under it (transfers.contra.eligible_records).
+    account_number: str | None = None
+    # The source says it was not a transfer at all: it is never a transfer's leg.
+    never_transfer: bool = False
+    # The source says the money went outside the account's family (account family
+    # identifier design §5.9): it may be a transfer, but never a family move's counterpart.
+    outside_family: bool = False
 
 
 @dataclass(frozen=True)
@@ -78,9 +87,24 @@ class TransactionDetails:
     category: str | None = None
     labels: tuple[str, ...] = ()
     include_in_spending: bool | None = None
+    refund: bool = False
+    card_lifecycle_id: str | None = None
+    card_reversal: bool | None = None
     payment_scheme: str | None = None
     place_entity_id: UUID | None = None
     category_splits: tuple[CategorySplit, ...] = ()
+    # What the source says this income is, never the owner's word (that is the owner category).
+    income_kind: IncomeKind | None = None
+
+
+@dataclass(frozen=True)
+class ChainFields:
+    """The on-chain transaction a record is, and the wallet address it concerns: what the
+    transfer engine pairs on without reading a connector's tables."""
+
+    chain: str
+    tx_hash: str  # lower-case hex, 64 characters
+    address: str | None = None
 
 
 @dataclass(frozen=True)
@@ -98,6 +122,9 @@ class TransactionInput:
     external_id: str | None = None
     counterparty: CounterpartyFields = CounterpartyFields()
     details: TransactionDetails = TransactionDetails()
+    # The transaction this one cancels; at most one transaction cancels any given one.
+    cancels_transaction_id: UUID | None = None
+    chain: ChainFields | None = None
 
 
 @dataclass(frozen=True)
@@ -126,6 +153,20 @@ class TransactionRecord:
     counterparty: CounterpartyFields
     postings: tuple[PostingRecord, ...]  # sorted by position
     details: TransactionDetails
+    cancels_transaction_id: UUID | None
+    chain: ChainFields | None
+
+    @property
+    def refund(self) -> bool:
+        return self.details.refund
+
+    @property
+    def card_lifecycle_id(self) -> str | None:
+        return self.details.card_lifecycle_id
+
+    @property
+    def card_reversal(self) -> bool | None:
+        return self.details.card_reversal
 
 
 def _weight(posting: PostingInput) -> tuple[UUID, Decimal]:
@@ -224,13 +265,24 @@ async def _load_transaction(session: AsyncSession, transaction_id: UUID) -> Tran
                 t.counterparty_name,
                 t.payment_reference,
                 t.bank_transfer,
+                t.counterparty_account_number,
+                t.never_transfer,
+                t.outside_family,
                 t.original_quantity,
                 t.original_instrument_id,
                 t.category,
                 t.labels,
                 t.include_in_spending,
+                t.refund,
+                t.card_lifecycle_id,
+                t.card_reversal,
                 t.payment_scheme,
                 t.place_entity_id,
+                t.cancels_transaction_id,
+                t.chain,
+                t.tx_hash,
+                t.chain_address,
+                t.income_kind,
             ).where(t.id == transaction_id)
         )
     ).one_or_none()
@@ -271,6 +323,9 @@ async def _load_transaction(session: AsyncSession, transaction_id: UUID) -> Tran
             name=row.counterparty_name,
             reference=row.payment_reference,
             bank_transfer=row.bank_transfer,
+            account_number=row.counterparty_account_number,
+            never_transfer=row.never_transfer,
+            outside_family=row.outside_family,
         ),
         postings=tuple(
             PostingRecord(
@@ -294,11 +349,31 @@ async def _load_transaction(session: AsyncSession, transaction_id: UUID) -> Tran
             category=row.category,
             labels=tuple(row.labels),
             include_in_spending=row.include_in_spending,
+            refund=row.refund,
+            card_lifecycle_id=row.card_lifecycle_id,
+            card_reversal=row.card_reversal,
             payment_scheme=row.payment_scheme,
             place_entity_id=row.place_entity_id,
             category_splits=tuple(CategorySplit(r.category, r.quantity) for r in split_rows),
+            income_kind=cast(IncomeKind | None, row.income_kind),
         ),
+        cancels_transaction_id=row.cancels_transaction_id,
+        chain=_chain_fields(row.chain, row.tx_hash, row.chain_address),
     )
+
+
+def _chain_fields(
+    chain: str | None, tx_hash: str | None, address: str | None
+) -> ChainFields | None:
+    if chain is None or tx_hash is None:
+        return None
+    return ChainFields(chain, tx_hash, address)
+
+
+def _chain_values(chain: ChainFields | None) -> dict[str, str | None]:
+    if chain is None:
+        return {"chain": None, "tx_hash": None, "chain_address": None}
+    return {"chain": chain.chain, "tx_hash": chain.tx_hash, "chain_address": chain.address}
 
 
 def _optional_str(value: object | None) -> str | None:
@@ -316,8 +391,12 @@ def _details_data(details: TransactionDetails) -> dict[str, JSONValue]:
         "category": details.category,
         "labels": list(details.labels),
         "include_in_spending": details.include_in_spending,
+        "refund": details.refund,
+        "card_lifecycle_id": details.card_lifecycle_id,
+        "card_reversal": details.card_reversal,
         "payment_scheme": details.payment_scheme,
         "place_entity_id": _optional_str(details.place_entity_id),
+        "income_kind": details.income_kind,
         "category_splits": [
             {"category": split.category, "quantity": to_plain_str(split.quantity)}
             for split in details.category_splits
@@ -333,12 +412,7 @@ def _change_data(record: TransactionRecord) -> dict[str, JSONValue]:
         "description": record.description,
         "status": record.status,
         "origin": record.origin,
-        "counterparty": {
-            "identifier_id": _optional_str(record.counterparty.identifier_id),
-            "name": record.counterparty.name,
-            "reference": record.counterparty.reference,
-            "bank_transfer": record.counterparty.bank_transfer,
-        },
+        "counterparty": _counterparty_data(record.counterparty),
         "postings": [
             {
                 "id": str(posting.id),
@@ -356,7 +430,30 @@ def _change_data(record: TransactionRecord) -> dict[str, JSONValue]:
             for posting in record.postings
         ],
         "details": _details_data(record.details),
+        "cancels_transaction_id": _optional_str(record.cancels_transaction_id),
+        "chain": None
+        if record.chain is None
+        else {
+            "chain": record.chain.chain,
+            "tx_hash": record.chain.tx_hash,
+            "address": record.chain.address,
+        },
     }
+
+
+def _counterparty_data(fields: CounterpartyFields) -> dict[str, JSONValue]:
+    data: dict[str, JSONValue] = {
+        "identifier_id": _optional_str(fields.identifier_id),
+        "name": fields.name,
+        "reference": fields.reference,
+        "bank_transfer": fields.bank_transfer,
+        "never_transfer": fields.never_transfer,
+    }
+    if fields.account_number is not None:
+        data["account_number"] = fields.account_number
+    if fields.outside_family:
+        data["outside_family"] = True
+    return data
 
 
 def _counterparty_values(fields: CounterpartyFields) -> dict[str, object]:
@@ -365,6 +462,9 @@ def _counterparty_values(fields: CounterpartyFields) -> dict[str, object]:
         "counterparty_name": fields.name,
         "payment_reference": fields.reference,
         "bank_transfer": fields.bank_transfer,
+        "counterparty_account_number": fields.account_number,
+        "never_transfer": fields.never_transfer,
+        "outside_family": fields.outside_family,
     }
 
 
@@ -373,15 +473,41 @@ def _publish(ctx: CommandContext, event_type: str, record: TransactionRecord) ->
     ctx.record_change(f"transaction:{record.id}", _change_data(record))
 
 
-async def _validate_transaction(session: AsyncSession, tx: TransactionInput) -> date:
-    """Everything post_transaction checks before writing; returns the booking date."""
+async def _validate_cancels(
+    session: AsyncSession, cancels_id: UUID, replacing_id: UUID | None
+) -> None:
+    """The transaction a transaction cancels exists, is another one, and is cancelled by no
+    other that is not void: a void one keeps its link but holds nothing. replacing_id is the
+    transaction being replaced in place, which may keep its link."""
+    if cancels_id == replacing_id:
+        raise FinanceValidationError("a transaction can't cancel itself")
+    t = models.Transaction
+    if await session.scalar(select(t.id).where(t.id == cancels_id)) is None:
+        raise FinanceValidationError(f"cancels_transaction_id {cancels_id} is not a transaction")
+    cancelled_by = await session.scalar(
+        select(t.id).where(t.cancels_transaction_id == cancels_id, t.status != "void")
+    )
+    if cancelled_by is not None and cancelled_by != replacing_id:
+        raise FinanceValidationError(f"transaction {cancels_id} is already cancelled")
+
+
+async def _validate_transaction(
+    session: AsyncSession, tx: TransactionInput, replacing_id: UUID | None = None
+) -> date:
+    """Everything post_transaction checks before writing; returns the booking date.
+    replacing_id is the transaction an upsert replaces in place."""
     if tx.occurred_at.utcoffset() is None:
         raise FinanceValidationError("occurred_at needs a timezone")
     if len(tx.postings) < 2:
         raise FinanceValidationError("a transaction needs at least two postings")
     for posting in tx.postings:
         _validate_posting(posting)
+    number = tx.counterparty.account_number
+    if number is not None and (len(number) != 8 or not number.isascii() or not number.isdigit()):
+        raise FinanceValidationError("a counterparty's account number is 8 digits")
     await _validate_details(session, tx.details)
+    if tx.cancels_transaction_id is not None:
+        await _validate_cancels(session, tx.cancels_transaction_id, replacing_id)
     instruments = await _resolve_references(session, tx.postings)
     residuals = compute_residuals(tx.postings)
     for instrument_id, residual in residuals.items():
@@ -434,8 +560,12 @@ def _details_values(details: TransactionDetails) -> dict[str, object]:
         "category": details.category,
         "labels": list(details.labels),
         "include_in_spending": details.include_in_spending,
+        "refund": details.refund,
+        "card_lifecycle_id": details.card_lifecycle_id,
+        "card_reversal": details.card_reversal,
         "payment_scheme": details.payment_scheme,
         "place_entity_id": details.place_entity_id,
+        "income_kind": details.income_kind,
     }
 
 
@@ -479,6 +609,8 @@ async def post_transaction(ctx: CommandContext, tx: TransactionInput) -> Transac
                 connection_id=tx.connection_id,
                 external_id=tx.external_id,
                 **_details_values(tx.details),
+                cancels_transaction_id=tx.cancels_transaction_id,
+                **_chain_values(tx.chain),
                 owner_entity_id=await get_self_entity_id(session),
                 **_counterparty_values(tx.counterparty),
             )
@@ -537,6 +669,13 @@ async def upsert_connector_transaction(
                 t.counterparty_name,
                 t.payment_reference,
                 t.bank_transfer,
+                t.counterparty_account_number,
+                t.cancels_transaction_id,
+                t.never_transfer,
+                t.chain,
+                t.tx_hash,
+                t.chain_address,
+                t.outside_family,
             ).where(t.connection_id == tx.connection_id, t.external_id == tx.external_id)
         )
     ).one_or_none()
@@ -551,7 +690,7 @@ async def upsert_connector_transaction(
         # The owner's void is a decision that survives re-syncs. A connector's own void (of a
         # reversed transaction, say) gives way to what the upstream reports now.
         return before, "unchanged"
-    booking_date = await _validate_transaction(session, tx)
+    booking_date = await _validate_transaction(session, tx, replacing_id=existing.id)
     fields_unchanged = (
         existing.occurred_at == tx.occurred_at
         and existing.occurred_tz == tx.occurred_tz
@@ -564,6 +703,11 @@ async def upsert_connector_transaction(
         and existing.counterparty_name == tx.counterparty.name
         and existing.payment_reference == tx.counterparty.reference
         and existing.bank_transfer == tx.counterparty.bank_transfer
+        and existing.counterparty_account_number == tx.counterparty.account_number
+        and existing.cancels_transaction_id == tx.cancels_transaction_id
+        and existing.never_transfer == tx.counterparty.never_transfer
+        and _chain_fields(existing.chain, existing.tx_hash, existing.chain_address) == tx.chain
+        and existing.outside_family == tx.counterparty.outside_family
     )
     details_unchanged = before.details == tx.details
     # Postings compare by position: the connector emits them in a stable order.
@@ -590,6 +734,8 @@ async def upsert_connector_transaction(
             voided_by=ctx.actor.type if tx.status == "void" else None,
             **_counterparty_values(tx.counterparty),
             **_details_values(tx.details),
+            cancels_transaction_id=tx.cancels_transaction_id,
+            **_chain_values(tx.chain),
         )
         .returning(t.id)
     )

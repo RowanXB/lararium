@@ -14,3 +14,11 @@ const AFFECTED = [
 export async function refreshAfterTransferWrite(queryClient: QueryClient) {
   await Promise.all(AFFECTED.map((queryKey) => queryClient.invalidateQueries({ queryKey })));
 }
+
+// A category set by the owner moves income and spending between categories on their pages
+// and the Overview.
+export async function refreshAfterCategoryWrite(queryClient: QueryClient) {
+  await Promise.all(
+    [["income"], ["spending"], ["cash-flow"]].map((queryKey) => queryClient.invalidateQueries({ queryKey })),
+  );
+}

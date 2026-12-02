@@ -22,10 +22,13 @@ from lararium.modules.finance.ledger import (
 )
 from lararium.modules.finance.pricing import record_fx_rate, record_price
 from lararium.modules.finance.snapshots import record_snapshot
+from lararium.modules.finance.system_accounts import get_or_create_system_account
 from lararium.modules.finance.valuation import (
     MAX_SERIES_DAYS,
+    UNIT_VALUE_LATERAL,
     balances_asof,
     holdings_asof,
+    holdings_on_days,
     net_worth_series,
 )
 
@@ -418,3 +421,160 @@ async def test_net_worth_series_at_the_longest_range(session) -> None:
     end = date(2026, 11, 10)
     points = await net_worth_series(session, end - timedelta(days=MAX_SERIES_DAYS - 1), end)
     assert len(points) == MAX_SERIES_DAYS
+
+
+async def test_net_worth_series_with_its_opening_close(session) -> None:
+    """The close of the day before the range comes first, in the same reading, past the
+    bound of the range's own days; the first representable day has none before it."""
+    end = date(2026, 11, 10)
+    start = end - timedelta(days=MAX_SERIES_DAYS - 1)
+    points = await net_worth_series(session, start, end, opening=True)
+    assert len(points) == MAX_SERIES_DAYS + 1
+    assert (points[0].day, points[1].day, points[-1].day) == (
+        start - timedelta(days=1),
+        start,
+        end,
+    )
+    with pytest.raises(FinanceValidationError):
+        await net_worth_series(session, date.min, date.min, opening=True)
+
+
+_V1_COLUMNS = (
+    "account_id, account_name, instrument_id, symbol, quantity, unit_price, price_currency_id,"
+    " fx_rate, value, status"
+)
+
+
+async def test_v2_matches_v1_in_setting_currency(session, run, make_account, gbp, usd, btc) -> None:
+    bank = await make_account(name="Bank")
+    wallet = await make_account(name="Dollar wallet", balance_mode="hybrid")
+    coins = await make_account(name="Coins", subtype="wallet")
+    other = await make_account(name="Other", ledger_type="equity", subtype="other")
+    day = date(2026, 11, 10)
+    await snap(run, bank, gbp, "100", at(2026, 11, 1))
+    await snap(run, wallet, usd, "40", at(2026, 11, 2))
+    await snap(run, coins, btc, "0.5", at(2026, 11, 3))
+    await run(
+        post_transaction,
+        TransactionInput(
+            occurred_at=at(2026, 11, 4),
+            description="t",
+            postings=[
+                PostingInput(wallet.id, usd.id, Decimal("10")),
+                PostingInput(other.id, usd.id, Decimal("-10")),
+            ],
+        ),
+    )
+    await price(run, btc, usd, "60000", day)
+    await rate(run, usd, gbp, "0.8", day)
+    v1 = await session.execute(
+        text(f"select {_V1_COLUMNS} from finance.v1_valuation_asof(:day)"), {"day": day}
+    )
+    v2 = await session.execute(
+        text(
+            f"select {_V1_COLUMNS}, balance_mode, snapshot_date"
+            " from finance.v2_valuation_asof(:day, :currency)"
+        ),
+        {"day": day, "currency": gbp.id},
+    )
+    v2_rows = list(v2)
+    assert sorted(tuple(r)[:10] for r in v2_rows) == sorted(tuple(r) for r in v1)
+    assert {r.symbol: r.value for r in v2_rows} == {
+        "GBP": Decimal("100"),
+        "USD": Decimal("40.0"),
+        "BTC": Decimal("24000.0"),
+    }
+    assert {r.symbol: (r.balance_mode, r.snapshot_date) for r in v2_rows} == {
+        "GBP": ("snapshots", date(2026, 11, 1)),
+        "USD": ("hybrid", date(2026, 11, 2)),
+        "BTC": ("snapshots", date(2026, 11, 3)),
+    }
+
+
+async def test_v2_in_usd(session, run, make_account, gbp, usd) -> None:
+    bank = await make_account(name="Bank")
+    day = date(2026, 11, 10)
+    await snap(run, bank, gbp, "100", at(2026, 11, 10))
+    await rate(run, gbp, usd, "1.25", day)
+    [row] = await session.execute(
+        text("select value, status from finance.v2_valuation_asof(:day, :currency)"),
+        {"day": day, "currency": usd.id},
+    )
+    assert (row.value, row.status) == (Decimal("125.00"), "ok")
+    [point] = await session.execute(
+        text("select * from finance.v2_net_worth_series(:day, :day, :currency)"),
+        {"day": day, "currency": usd.id},
+    )
+    assert (point.day, point.value, point.missing_count) == (day, Decimal("125.00"), 0)
+
+
+async def test_holdings_asof_currency(session, run, make_account, gbp, usd) -> None:
+    bank = await make_account(name="Bank")
+    day = date(2026, 11, 10)
+    await snap(run, bank, gbp, "100", at(2026, 11, 10))
+    await rate(run, gbp, usd, "1.25", day)
+    [h] = await holdings_asof(session, day, currency_id=usd.id)
+    assert (h.value, h.fx_rate, h.balance_mode, h.snapshot_date) == (
+        Decimal("125"),
+        Decimal("1.25"),
+        "snapshots",
+        day,
+    )
+    [point] = await net_worth_series(session, day, day, currency_id=usd.id)
+    assert point.value == Decimal("125")
+    [h] = await holdings_asof(session, day)
+    assert h.value == Decimal("100")
+
+
+async def test_unit_value_lateral(session, run, btc, usd, gbp) -> None:
+    await price(run, btc, usd, "60000", date(2026, 11, 1))
+    await rate(run, usd, gbp, "0.8", date(2026, 11, 2))
+    sql = (
+        "select i.symbol, uv.unit_value from finance.instruments i left join lateral "
+        + UNIT_VALUE_LATERAL.format(instrument="i", day="cast(:day as date)")
+        + " uv on true where i.id = any(cast(:ids as uuid[])) order by i.symbol"
+    )
+
+    async def values(day: date) -> list[tuple[str, Decimal | None]]:
+        rows = await session.execute(
+            text(sql), {"day": day, "currency": gbp.id, "ids": [btc.id, usd.id, gbp.id]}
+        )
+        return [tuple(r) for r in rows]
+
+    assert await values(date(2026, 11, 1)) == [("BTC", None), ("GBP", 1), ("USD", None)]
+    assert await values(date(2026, 11, 2)) == [
+        ("BTC", Decimal("48000")),
+        ("GBP", 1),
+        ("USD", Decimal("0.8")),
+    ]
+
+
+async def test_holdings_on_days_matches_asof(session, run, make_account, gbp, usd, btc) -> None:
+    bank = await make_account(name="Bank", balance_mode="transactions")
+    savings = await make_account(name="Savings")
+    coins = await make_account(name="Coins", subtype="wallet")
+    in_transit = await run(get_or_create_system_account, "in_transit")
+    await snap(run, savings, gbp, "500", at(2026, 11, 2))
+    await snap(run, coins, btc, "0.25", at(2026, 11, 1))
+    await price(run, btc, usd, "60000", date(2026, 11, 3))
+    await rate(run, usd, gbp, "0.8", date(2026, 11, 1))
+    for when, legs in (
+        (at(2026, 11, 1), ((bank.id, "300"), (savings.id, "-300"))),
+        (at(2026, 11, 3), ((bank.id, "-100"), (in_transit, "100"))),
+    ):
+        await run(
+            post_transaction,
+            TransactionInput(
+                occurred_at=when,
+                description="t",
+                postings=[PostingInput(a, gbp.id, Decimal(q)) for a, q in legs],
+            ),
+        )
+    days = [date(2026, 10, 31) + timedelta(days=n) for n in range(5)]
+    for excluded, currency_id in (((), None), ({savings.id}, None), ((), usd.id)):
+        on_days = await holdings_on_days(session, days, excluded, currency_id=currency_id)
+        assert on_days == {
+            day: await holdings_asof(session, day, excluded, currency_id=currency_id)
+            for day in days
+        }
+    assert [h.symbol for h in on_days[date(2026, 11, 4)]] == ["GBP", "BTC", "GBP", "GBP"]

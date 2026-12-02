@@ -5,13 +5,48 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import {
   authorizeConnection,
+  createBinanceConnection,
+  createBitcoinConnection,
+  createEtoroConnection,
   createIbkrConnection,
   createMonzoConnection,
+  createTrading212Connection,
   listConnections,
+  previewBitcoinWallet,
+  updateBinanceConnection,
+  updateBitcoinGaps,
+  updateEtoroConnection,
   updateIbkrConnection,
+  updateTrading212Connection,
+  uploadEtoroStatement,
   uploadIbkrStatement,
+  uploadTrading212Export,
 } from "../api";
-import { ConnectionsPage } from "./ConnectionsPage";
+import { ConnectForm, ConnectionsPage } from "./ConnectionsPage";
+
+function apiType(key: string, institution: string, connector: string, config = {}) {
+  return {
+    key,
+    institution,
+    label: "",
+    name: institution,
+    shape: null,
+    api: { connector, config },
+    files: [],
+    funding: [],
+    family: null,
+  };
+}
+
+// One API type per connector; the Stocks ISA stands for Trading 212.
+const API_TYPES = [
+  apiType("monzo", "Monzo", "monzo"),
+  apiType("ibkr", "Interactive Brokers", "ibkr"),
+  apiType("trading212.stocks_isa", "Trading 212", "trading212", { account_kind: "isa" }),
+  apiType("etoro", "eToro", "etoro"),
+  apiType("binance", "Binance", "binance"),
+  apiType("bitcoin_wallet", "Bitcoin", "bitcoin"),
+];
 
 const CONNECTION = {
   id: "0190a0b0-0000-7000-8000-0000000000d1",
@@ -32,7 +67,26 @@ vi.mock("../api", () => ({
   createMonzoConnection: vi.fn(async () => ({ data: {} })),
   createIbkrConnection: vi.fn(async () => ({ data: {} })),
   updateIbkrConnection: vi.fn(async () => ({ data: {} })),
+  createBinanceConnection: vi.fn(async () => ({ data: {} })),
+  updateBinanceConnection: vi.fn(async () => ({ data: {} })),
+  createBitcoinConnection: vi.fn(async () => ({ data: {} })),
+  updateBitcoinGaps: vi.fn(async () => ({ data: {} })),
+  previewBitcoinWallet: vi.fn(async () => ({
+    data: {
+      first_receiving_address: "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu",
+      script_type: "p2wpkh",
+    },
+  })),
+  listAccounts: vi.fn(async () => ({
+    data: [{ id: "0190a0b0-0000-7000-8000-0000000000a1", name: "Binance Spot" }],
+  })),
+  createTrading212Connection: vi.fn(async () => ({ data: {} })),
+  updateTrading212Connection: vi.fn(async () => ({ data: {} })),
   uploadIbkrStatement: vi.fn(async () => ({ data: { raw_records: 3 } })),
+  createEtoroConnection: vi.fn(async () => ({ data: {} })),
+  updateEtoroConnection: vi.fn(async () => ({ data: {} })),
+  uploadEtoroStatement: vi.fn(async () => ({ data: { raw_records: 7 } })),
+  uploadTrading212Export: vi.fn(async () => ({ data: { raw_records: 2 } })),
   authorizeConnection: vi.fn(async () => ({ data: { url: "https://auth.monzo.example/?x=1" } })),
   syncConnectionNow: vi.fn(async () => ({ data: {} })),
   disableConnection: vi.fn(async () => ({ data: {} })),
@@ -53,6 +107,10 @@ function renderPage(client = new QueryClient()) {
   render(
     <QueryClientProvider client={client}>
       <ConnectionsPage />
+      {/* The add forms live on the add-account page; they're tested here beside the list. */}
+      {API_TYPES.map((type) => (
+        <ConnectForm key={type.key} type={type} />
+      ))}
     </QueryClientProvider>,
   );
 }
@@ -294,13 +352,13 @@ it("shows why a statement upload failed", async () => {
 it("highlights a token expiring within 14 days", async () => {
   vi.mocked(listConnections).mockResolvedValue({ data: [ibkrExpiringIn(5)] } as never);
   renderPage();
-  expect(await screen.findByText(/Token expires on/)).toHaveClass("text-amber-600");
+  expect(await screen.findByText(/Token expires on/)).toHaveClass("text-warning");
 });
 
 it("does not highlight a token expiring later", async () => {
   vi.mocked(listConnections).mockResolvedValue({ data: [ibkrExpiringIn(40)] } as never);
   renderPage();
-  expect(await screen.findByText(/Token expires on/)).not.toHaveClass("text-amber-600");
+  expect(await screen.findByText(/Token expires on/)).not.toHaveClass("text-warning");
 });
 
 it("does not offer Authorise for IBKR and asks to update a rejected token", async () => {
@@ -331,4 +389,602 @@ it("uploads a Flex statement", async () => {
     ),
   );
   expect(await screen.findByText("Uploaded statement.xml: 3 records ingested.")).toBeInTheDocument();
+});
+
+const TRADING212 = {
+  ...CONNECTION,
+  id: "0190a0b0-0000-7000-8000-0000000000f1",
+  connector: "trading212",
+  display_name: "Trading 212 ISA",
+  status: "needs_reauth",
+  redirect_uri: null,
+};
+
+it("adds a Trading 212 connection and clears the keys", async () => {
+  const user = userEvent.setup();
+  const client = new QueryClient();
+  renderPage(client);
+  const form = await screen.findByRole("form", { name: "Add Trading 212" });
+  expect(
+    within(form).getByText(
+      "Create an API key in the Trading 212 app under Settings → API (Beta), for this account only, with read permissions.",
+    ),
+  ).toBeInTheDocument();
+  await user.type(within(form).getByLabelText("Display name"), "Trading 212 ISA");
+  expect(within(form).queryByLabelText("Account type")).toBeNull();
+  const key = within(form).getByLabelText("API key");
+  const secret = within(form).getByLabelText("API secret");
+  expect(key).toHaveAttribute("type", "password");
+  expect(secret).toHaveAttribute("type", "password");
+  await user.type(key, "key-123");
+  await user.type(secret, "secret-456");
+  await user.click(within(form).getByRole("button", { name: "Add Trading 212" }));
+
+  expect(createTrading212Connection).toHaveBeenCalledWith(
+    expect.objectContaining({
+      body: {
+        display_name: "Trading 212 ISA",
+        account_kind: "isa",
+        api_key: "key-123",
+        api_secret: "secret-456",
+      },
+    }),
+  );
+  await waitFor(() => expect(within(form).getByLabelText("API key")).toHaveValue(""));
+  expect(within(form).getByLabelText("API secret")).toHaveValue("");
+  expect(await within(form).findByText("Trading 212 connected")).toBeInTheDocument();
+  expect(document.body.textContent).not.toContain("key-123");
+  await waitFor(() => {
+    const kept = JSON.stringify(client.getMutationCache().getAll().map((m) => m.state.variables));
+    expect(kept).not.toContain("key-123");
+    expect(kept).not.toContain("secret-456");
+  });
+});
+
+it("uploads a Trading 212 export", async () => {
+  vi.mocked(listConnections).mockResolvedValue({
+    data: [{ ...TRADING212, status: "healthy" }],
+  } as never);
+  const user = userEvent.setup();
+  renderPage();
+  expect(
+    await screen.findByText(
+      "Optional: adds details the API doesn't give. Export it in the Trading 212 app under History.",
+    ),
+  ).toBeInTheDocument();
+  expect(screen.queryByLabelText("Upload eToro statement (xlsx)")).not.toBeInTheDocument();
+  const file = new File(["Action,ID"], "export.csv", { type: "text/csv" });
+  await user.upload(screen.getByLabelText("Upload Trading 212 export (CSV, optional)"), file);
+
+  await waitFor(() =>
+    expect(uploadTrading212Export).toHaveBeenCalledWith(
+      expect.objectContaining({ path: { connection_id: TRADING212.id }, body: { file } }),
+    ),
+  );
+  expect(await screen.findByText("Uploaded export.csv: 2 records ingested.")).toBeInTheDocument();
+});
+
+it.each([
+  ["Trading 212", () => TRADING212],
+  ["eToro", () => ETORO],
+])("offers Update keys on a disabled %s connection, which brings it back", async (_, made) => {
+  vi.mocked(listConnections).mockResolvedValue({
+    data: [{ ...made(), status: "disabled" }],
+  } as never);
+  renderPage();
+  const form = await screen.findByRole("form", { name: "Update keys" });
+  expect(within(form).getByRole("button", { name: "Update keys" })).toBeEnabled();
+});
+
+it("shows why Trading 212 refused the key", async () => {
+  vi.mocked(createTrading212Connection).mockRejectedValueOnce({
+    detail: { error: "key_rejected", message: "Trading 212 rejected this key" },
+  });
+  const user = userEvent.setup();
+  renderPage();
+  const form = await screen.findByRole("form", { name: "Add Trading 212" });
+  await user.type(within(form).getByLabelText("Display name"), "T");
+  await user.type(within(form).getByLabelText("API key"), "k");
+  await user.type(within(form).getByLabelText("API secret"), "s");
+  await user.click(within(form).getByRole("button", { name: "Add Trading 212" }));
+  expect(await within(form).findByText("Trading 212 rejected this key")).toBeInTheDocument();
+});
+
+it("updates the keys of a Trading 212 connection", async () => {
+  vi.mocked(listConnections).mockResolvedValue({ data: [TRADING212] } as never);
+  const user = userEvent.setup();
+  renderPage();
+  const form = await screen.findByRole("form", { name: "Update keys" });
+  await user.type(within(form).getByLabelText("API key"), " new-key ");
+  await user.type(within(form).getByLabelText("API secret"), "new-secret");
+  await user.click(within(form).getByRole("button", { name: "Update keys" }));
+
+  expect(updateTrading212Connection).toHaveBeenCalledWith(
+    expect.objectContaining({
+      path: { connection_id: TRADING212.id },
+      body: { api_key: "new-key", api_secret: "new-secret" },
+    }),
+  );
+  await waitFor(() => expect(within(form).getByLabelText("API key")).toHaveValue(""));
+  expect(within(form).getByLabelText("API secret")).toHaveValue("");
+  expect(await within(form).findByText("Keys updated")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Authorise" })).not.toBeInTheDocument();
+});
+
+const ETORO = {
+  ...CONNECTION,
+  id: "0190a0b0-0000-7000-8000-0000000000a1",
+  connector: "etoro",
+  display_name: "eToro",
+  status: "healthy",
+  redirect_uri: null,
+};
+
+it("adds an eToro connection", async () => {
+  const user = userEvent.setup();
+  const client = new QueryClient();
+  renderPage(client);
+  const form = await screen.findByRole("form", { name: "Add eToro" });
+  expect(
+    within(form).getByText(
+      "Create a key in eToro under Settings → Trading → API Key Management, Environment Real, Permission Read.",
+    ),
+  ).toBeInTheDocument();
+  await user.type(within(form).getByLabelText("Display name"), "eToro");
+  const publicKey = within(form).getByLabelText("Public API Key");
+  const userKey = within(form).getByLabelText("User Key");
+  expect(publicKey).toHaveAttribute("type", "password");
+  expect(userKey).toHaveAttribute("type", "password");
+  await user.type(publicKey, " public-123 ");
+  await user.type(userKey, "user-456");
+  await user.click(within(form).getByRole("button", { name: "Add eToro" }));
+
+  expect(createEtoroConnection).toHaveBeenCalledWith(
+    expect.objectContaining({
+      body: { display_name: "eToro", public_api_key: "public-123", user_key: "user-456" },
+    }),
+  );
+  await waitFor(() => expect(within(form).getByLabelText("Public API Key")).toHaveValue(""));
+  expect(within(form).getByLabelText("User Key")).toHaveValue("");
+  expect(await within(form).findByText("eToro connected")).toBeInTheDocument();
+  expect(document.body.textContent).not.toContain("public-123");
+  await waitFor(() => {
+    const kept = JSON.stringify(client.getMutationCache().getAll().map((m) => m.state.variables));
+    expect(kept).not.toContain("public-123");
+    expect(kept).not.toContain("user-456");
+  });
+});
+
+it("shows why eToro refused the key", async () => {
+  vi.mocked(createEtoroConnection).mockRejectedValueOnce({
+    detail: {
+      error: "key_not_read_only",
+      message: "This eToro key can trade or move money. Create a key with Read permission.",
+    },
+  });
+  const user = userEvent.setup();
+  renderPage();
+  const form = await screen.findByRole("form", { name: "Add eToro" });
+  await user.type(within(form).getByLabelText("Display name"), "E");
+  await user.type(within(form).getByLabelText("Public API Key"), "p");
+  await user.type(within(form).getByLabelText("User Key"), "u");
+  await user.click(within(form).getByRole("button", { name: "Add eToro" }));
+  expect(
+    await within(form).findByText(
+      "This eToro key can trade or move money. Create a key with Read permission.",
+    ),
+  ).toBeInTheDocument();
+});
+
+it("updates the keys of an eToro connection that needs them", async () => {
+  vi.mocked(listConnections).mockResolvedValue({
+    data: [{ ...ETORO, status: "needs_reauth" }],
+  } as never);
+  const user = userEvent.setup();
+  renderPage();
+  expect(
+    await screen.findByText("eToro rejected the keys. Update them to resume syncing."),
+  ).toHaveAttribute("role", "alert");
+  const form = screen.getByRole("form", { name: "Update keys" });
+  await user.type(within(form).getByLabelText("Public API Key"), "new-public");
+  await user.type(within(form).getByLabelText("User Key"), "new-user");
+  await user.click(within(form).getByRole("button", { name: "Update keys" }));
+
+  expect(updateEtoroConnection).toHaveBeenCalledWith(
+    expect.objectContaining({
+      path: { connection_id: ETORO.id },
+      body: { public_api_key: "new-public", user_key: "new-user" },
+    }),
+  );
+  await waitFor(() => expect(within(form).getByLabelText("Public API Key")).toHaveValue(""));
+  expect(within(form).getByLabelText("User Key")).toHaveValue("");
+  expect(await within(form).findByText("Keys updated")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Authorise" })).not.toBeInTheDocument();
+});
+
+it("uploads an eToro statement", async () => {
+  vi.mocked(listConnections).mockResolvedValue({ data: [ETORO] } as never);
+  const user = userEvent.setup();
+  renderPage();
+  expect(
+    await screen.findByText(
+      "Download it from eToro's web app: Portfolio → History → Account Statement, as Excel. The first one must start on or before the day you opened the account.",
+    ),
+  ).toBeInTheDocument();
+  expect(screen.queryByLabelText("Upload a Flex statement")).not.toBeInTheDocument();
+  const file = new File(["PK"], "statement.xlsx", {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  });
+  await user.upload(screen.getByLabelText("Upload eToro statement (xlsx)"), file);
+
+  await waitFor(() =>
+    expect(uploadEtoroStatement).toHaveBeenCalledWith(
+      expect.objectContaining({ path: { connection_id: ETORO.id }, body: { file } }),
+    ),
+  );
+  expect(await screen.findByText("Uploaded statement.xlsx: 7 records ingested.")).toBeInTheDocument();
+});
+
+it("shows why an eToro statement upload failed", async () => {
+  vi.mocked(listConnections).mockResolvedValue({ data: [ETORO] } as never);
+  vi.mocked(uploadEtoroStatement).mockRejectedValueOnce({
+    detail: { error: "statement_invalid", message: "this statement is for another eToro user" },
+  });
+  const user = userEvent.setup();
+  renderPage();
+  await user.upload(
+    await screen.findByLabelText("Upload eToro statement (xlsx)"),
+    new File(["PK"], "statement.xlsx"),
+  );
+  expect(await screen.findByText("this statement is for another eToro user")).toBeInTheDocument();
+});
+
+const BINANCE = {
+  ...CONNECTION,
+  id: "0190a0b0-0000-7000-8000-0000000000b1",
+  connector: "binance",
+  display_name: "Binance main",
+  status: "healthy",
+  redirect_uri: null,
+  webhook_enabled: false,
+  binance: {
+    wallets: ["Spot", "Funding"],
+    first_sync_done: true,
+    differences: [],
+    flags: [],
+  },
+};
+
+it("adds a Binance connection with an HMAC key and clears the secrets", async () => {
+  const user = userEvent.setup();
+  const client = new QueryClient();
+  renderPage(client);
+  const form = await screen.findByRole("form", { name: "Add Binance" });
+  expect(
+    within(form).getByText(
+      (_, element) =>
+        element?.tagName === "P" &&
+        element.textContent ===
+          "Create an API key on Binance with only Enable Reading ticked. Any other permission is refused.",
+    ),
+  ).toBeInTheDocument();
+  expect(within(form).getByText("Enable Reading").tagName).toBe("STRONG");
+  await user.type(within(form).getByLabelText("Display name"), "Binance main");
+  const key = within(form).getByLabelText("API key");
+  const secret = within(form).getByLabelText("Secret key");
+  expect(key).toHaveAttribute("type", "password");
+  expect(secret).toHaveAttribute("type", "password");
+  expect(within(form).queryByLabelText("Private key")).toBeNull();
+  await user.type(key, "key-123");
+  await user.type(secret, "sec-456");
+  await user.click(within(form).getByRole("button", { name: "Add Binance" }));
+
+  expect(createBinanceConnection).toHaveBeenCalledWith(
+    expect.objectContaining({
+      body: {
+        display_name: "Binance main",
+        key_type: "hmac",
+        api_key: "key-123",
+        api_secret: "sec-456",
+      },
+    }),
+  );
+  await waitFor(() => expect(within(form).getByLabelText("API key")).toHaveValue(""));
+  expect(within(form).getByLabelText("Secret key")).toHaveValue("");
+  expect(document.body.textContent).not.toContain("sec-456");
+  await waitFor(() =>
+    expect(JSON.stringify(client.getMutationCache().getAll().map((m) => m.state.variables))).not
+      .toContain("sec-456"),
+  );
+});
+
+it("adds a Binance connection with an Ed25519 key and its passphrase", async () => {
+  const user = userEvent.setup();
+  renderPage();
+  const form = await screen.findByRole("form", { name: "Add Binance" });
+  await user.type(within(form).getByLabelText("Display name"), "Binance ed");
+  await user.click(within(form).getByRole("combobox", { name: "Key type" }));
+  await user.click(await screen.findByRole("option", { name: "Ed25519" }));
+  expect(within(form).queryByLabelText("Secret key")).toBeNull();
+  await user.type(within(form).getByLabelText("API key"), "key-789");
+  const pem = within(form).getByLabelText("Private key");
+  expect(pem).toHaveAttribute("autocomplete", "off");
+  await user.type(pem, "line-one{Enter}line-two");
+  await user.type(within(form).getByLabelText("Passphrase (optional)"), "pass-1");
+  await user.click(within(form).getByRole("button", { name: "Add Binance" }));
+
+  expect(createBinanceConnection).toHaveBeenCalledWith(
+    expect.objectContaining({
+      body: {
+        display_name: "Binance ed",
+        key_type: "ed25519",
+        api_key: "key-789",
+        private_key: "line-one\nline-two",
+        private_key_passphrase: "pass-1",
+      },
+    }),
+  );
+  await waitFor(() => expect(within(form).getByLabelText("Private key")).toHaveValue(""));
+  expect(within(form).getByLabelText("Passphrase (optional)")).toHaveValue("");
+});
+
+it("shows the message of a rejected Binance key and clears the secrets", async () => {
+  vi.mocked(createBinanceConnection).mockRejectedValueOnce({
+    detail: { error: "key_rejected", message: "this key can do more than read: enableWithdrawals" },
+  });
+  const user = userEvent.setup();
+  renderPage();
+  const form = await screen.findByRole("form", { name: "Add Binance" });
+  await user.type(within(form).getByLabelText("Display name"), "Binance main");
+  await user.type(within(form).getByLabelText("API key"), "key-123");
+  await user.type(within(form).getByLabelText("Secret key"), "sec-456");
+  await user.click(within(form).getByRole("button", { name: "Add Binance" }));
+  expect(
+    await within(form).findByText("this key can do more than read: enableWithdrawals"),
+  ).toBeInTheDocument();
+  expect(within(form).getByLabelText("API key")).toHaveValue("");
+  expect(within(form).getByLabelText("Secret key")).toHaveValue("");
+});
+
+it("shows a Binance connection's wallets, progress, differences and flags", async () => {
+  vi.mocked(listConnections).mockResolvedValue({
+    data: [
+      {
+        ...BINANCE,
+        binance: {
+          wallets: ["Spot", "Funding"],
+          first_sync_done: false,
+          differences: [
+            {
+              account_id: "0190a0b0-0000-7000-8000-0000000000a1",
+              symbol: "AAA",
+              from_at: "2026-03-01T10:15:00Z",
+              to_at: "2026-03-02T11:45:30Z",
+            },
+            {
+              account_id: "0190a0b0-0000-7000-8000-0000000000ff",
+              symbol: "BBB",
+              from_at: "2026-03-01T00:00:00Z",
+              to_at: "2026-03-01T01:00:00Z",
+            },
+          ],
+          flags: ["Portfolio Margin enabled"],
+        },
+      },
+    ],
+  } as never);
+  renderPage();
+  expect(await screen.findByText("First sync in progress")).toBeInTheDocument();
+  expect(screen.getByText(/Spot, Funding/)).toBeInTheDocument();
+  expect(
+    await screen.findByText("Binance Spot: AAA, 2026-03-01 10:15 to 2026-03-02 11:45 (UTC)"),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByText("Binance account: BBB, 2026-03-01 00:00 to 2026-03-01 01:00 (UTC)"),
+  ).toBeInTheDocument();
+  expect(screen.getByText("Portfolio Margin enabled")).toBeInTheDocument();
+});
+
+it("hides the first-sync notice once it is done", async () => {
+  vi.mocked(listConnections).mockResolvedValue({ data: [BINANCE] } as never);
+  renderPage();
+  expect(await screen.findByText("Binance main")).toBeInTheDocument();
+  expect(screen.queryByText("First sync in progress")).toBeNull();
+});
+
+it("updates a Binance key and clears the secrets", async () => {
+  vi.mocked(listConnections).mockResolvedValue({ data: [BINANCE] } as never);
+  const user = userEvent.setup();
+  renderPage();
+  const form = await screen.findByRole("form", { name: "Update key" });
+  await user.type(within(form).getByLabelText("API key"), "key-new");
+  await user.type(within(form).getByLabelText("Secret key"), "sec-new");
+  await user.click(within(form).getByRole("button", { name: "Update key" }));
+  expect(updateBinanceConnection).toHaveBeenCalledWith(
+    expect.objectContaining({
+      path: { connection_id: BINANCE.id },
+      body: { key_type: "hmac", api_key: "key-new", api_secret: "sec-new" },
+    }),
+  );
+  await waitFor(() => expect(within(form).getByLabelText("Secret key")).toHaveValue(""));
+  expect(await within(form).findByText("Key updated")).toBeInTheDocument();
+  expect(listConnections).toHaveBeenCalledTimes(2);
+});
+
+it("shows why a Binance key update failed", async () => {
+  vi.mocked(listConnections).mockResolvedValue({ data: [BINANCE] } as never);
+  vi.mocked(updateBinanceConnection).mockRejectedValueOnce({
+    detail: { error: "another_account", message: "this key belongs to another Binance account" },
+  });
+  const user = userEvent.setup();
+  renderPage();
+  const form = await screen.findByRole("form", { name: "Update key" });
+  await user.type(within(form).getByLabelText("API key"), "k");
+  await user.type(within(form).getByLabelText("Secret key"), "s");
+  await user.click(within(form).getByRole("button", { name: "Update key" }));
+  expect(
+    await within(form).findByText("this key belongs to another Binance account"),
+  ).toBeInTheDocument();
+});
+
+it("gives Binance connections no Authorise or IBKR forms", async () => {
+  vi.mocked(listConnections).mockResolvedValue({ data: [BINANCE] } as never);
+  renderPage();
+  expect(await screen.findByText("Binance main")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Authorise" })).toBeNull();
+  expect(screen.queryByRole("form", { name: "Update token" })).toBeNull();
+  expect(screen.queryByText(/Webhooks are off/)).toBeNull();
+});
+
+// BIP84's published test account key (m/84'/0'/0' of "abandon ... about").
+const ZPUB =
+  "zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs";
+
+it("adds a Bitcoin wallet after showing its first receiving address", async () => {
+  const user = userEvent.setup();
+  const client = new QueryClient();
+  renderPage(client);
+  const form = await screen.findByRole("form", { name: "Add Bitcoin wallet" });
+  expect(
+    within(form).getByText(
+      "In Electrum: Wallet → Information → Master Public Key. Never enter your seed phrase.",
+    ),
+  ).toBeInTheDocument();
+  expect(
+    within(form).getByText(
+      "Lightning channel balances can't be seen from a public key; record them as a manual account.",
+    ),
+  ).toBeInTheDocument();
+  await user.click(within(form).getByRole("combobox", { name: "Wallet form" }));
+  expect((await screen.findAllByRole("option")).map((option) => option.textContent)).toEqual([
+    "Electrum master public key",
+    "Output descriptor",
+    "Address list",
+  ]);
+  await user.click(screen.getByRole("option", { name: "Electrum master public key" }));
+  await user.type(within(form).getByLabelText("Display name"), "Electrum");
+  await user.click(within(form).getByLabelText("Master public key"));
+  await user.paste(ZPUB);
+
+  expect(await within(form).findByText("bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu")).toBeInTheDocument();
+  expect(previewBitcoinWallet).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      body: { form: "electrum", electrum_type: "single", keys: [ZPUB] },
+    }),
+  );
+  await user.click(within(form).getByText("Advanced"));
+  expect(
+    within(form).getByText("Compare the balance with Electrum's. If it is lower, raise the gap limit."),
+  ).toBeInTheDocument();
+  await user.type(within(form).getByLabelText("Receiving gap limit"), "50");
+  await user.click(within(form).getByRole("button", { name: "Add Bitcoin wallet" }));
+
+  expect(createBitcoinConnection).toHaveBeenCalledWith(
+    expect.objectContaining({
+      body: {
+        display_name: "Electrum",
+        form: "electrum",
+        electrum_type: "single",
+        keys: [ZPUB],
+        gaps: { d0: { "0": 50 } },
+      },
+    }),
+  );
+  await waitFor(() => expect(within(form).getByLabelText("Master public key")).toHaveValue(""));
+  await waitFor(() => expect(within(form).getByLabelText("Receiving gap limit")).toHaveValue(null));
+  await waitFor(() =>
+    expect(JSON.stringify(client.getMutationCache().getAll().map((m) => m.state.variables))).not
+      .toContain(ZPUB),
+  );
+});
+
+it("shows a Bitcoin wallet's state, never its key", async () => {
+  vi.mocked(listConnections).mockResolvedValue({
+    data: [
+      {
+        ...CONNECTION,
+        id: "0190a0b0-0000-7000-8000-0000000000c1",
+        connector: "bitcoin",
+        display_name: "Cold wallet",
+        status: "healthy",
+        redirect_uri: null,
+        bitcoin: {
+          form: "electrum",
+          electrum_type: "multisig",
+          scanned: { receiving: 21, change: 11 },
+          used: { receiving: 1, change: 1 },
+          last_check: "agrees",
+          unconfirmed: 2,
+          server: "mempool.space",
+          gaps: { d0: { "0": 40 } },
+        },
+      },
+    ],
+  } as never);
+  renderPage();
+  expect(await screen.findByText("Cold wallet")).toBeInTheDocument();
+  expect(screen.getByText("Electrum master public key, Multi-signature")).toBeInTheDocument();
+  expect(
+    screen.getByText("Addresses scanned: 21 receiving, 11 change; used: 1 receiving, 1 change"),
+  ).toBeInTheDocument();
+  expect(screen.getByText("Last balance check: agrees")).toBeInTheDocument();
+  expect(screen.getByText("Unconfirmed transactions waiting: 2")).toBeInTheDocument();
+  expect(screen.getByText("Server: mempool.space")).toBeInTheDocument();
+
+  const gaps = screen.getByRole("form", { name: "Gap limits" });
+  const user = userEvent.setup();
+  const receiving = within(gaps).getByLabelText("Receiving gap limit");
+  expect(receiving).toHaveValue(40);
+  await user.clear(receiving);
+  await user.type(receiving, "60");
+  await user.type(within(gaps).getByLabelText("Change gap limit"), "15");
+  await user.click(within(gaps).getByRole("button", { name: "Save gap limits" }));
+  expect(updateBitcoinGaps).toHaveBeenCalledWith(
+    expect.objectContaining({
+      path: { connection_id: "0190a0b0-0000-7000-8000-0000000000c1" },
+      body: { gaps: { d0: { "0": 60, "1": 15 } } },
+    }),
+  );
+  expect(await within(gaps).findByText("Gap limits saved; syncing")).toBeInTheDocument();
+});
+
+it("keeps another descriptor's gap limits when saving the first one's", async () => {
+  vi.mocked(listConnections).mockResolvedValue({
+    data: [
+      {
+        ...CONNECTION,
+        id: "0190a0b0-0000-7000-8000-0000000000c2",
+        connector: "bitcoin",
+        display_name: "Descriptor wallet",
+        status: "healthy",
+        redirect_uri: null,
+        bitcoin: {
+          form: "descriptor",
+          electrum_type: null,
+          scanned: { receiving: 21, change: 11 },
+          used: { receiving: 1, change: 1 },
+          last_check: "agrees",
+          unconfirmed: 0,
+          server: "mempool.space",
+          gaps: { d0: { "0": 40 }, d1: { "0": 30 } },
+        },
+      },
+    ],
+  } as never);
+  renderPage();
+  const gaps = await screen.findByRole("form", { name: "Gap limits" });
+  const user = userEvent.setup();
+  const receiving = within(gaps).getByLabelText("Receiving gap limit");
+  await user.clear(receiving);
+  await user.type(receiving, "60");
+  await user.click(within(gaps).getByRole("button", { name: "Save gap limits" }));
+  expect(updateBitcoinGaps).toHaveBeenLastCalledWith(
+    expect.objectContaining({ body: { gaps: { d0: { "0": 60 }, d1: { "0": 30 } } } }),
+  );
+  // Emptying the fields restores the first descriptor's defaults only.
+  await user.clear(receiving);
+  await user.click(within(gaps).getByRole("button", { name: "Save gap limits" }));
+  expect(updateBitcoinGaps).toHaveBeenLastCalledWith(
+    expect.objectContaining({ body: { gaps: { d1: { "0": 30 } } } }),
+  );
 });

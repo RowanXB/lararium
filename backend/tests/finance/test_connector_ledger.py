@@ -450,6 +450,27 @@ async def test_changed_details_update_in_place(session, run, make_account, gbp, 
     )
 
 
+async def test_a_connector_transaction_records_that_it_is_a_refund(
+    session, run, make_account, gbp
+) -> None:
+    conn = await _connection(run)
+    a, b = await make_account(name="A"), await make_account(name="B")
+    refund = TransactionDetails(refund=True)
+    created, _ = await run(
+        upsert_connector_transaction, _tx(conn.id, a, b, gbp, "5.00", details=refund)
+    )
+    assert created.details.refund is True
+    assert (await ledger._load_transaction(session, created.id)).details.refund is True
+
+    updated, outcome = await run(
+        upsert_connector_transaction,
+        _tx(conn.id, a, b, gbp, "5.00", details=TransactionDetails(refund=False)),
+    )
+    assert outcome == "updated"
+    assert updated.details.refund is False
+    assert (await ledger._load_transaction(session, created.id)).details.refund is False
+
+
 async def test_same_details_are_unchanged(session, run, make_account, gbp, usd) -> None:
     conn = await _connection(run)
     a, b = await make_account(name="A"), await make_account(name="B")
@@ -473,3 +494,96 @@ async def test_original_amount_needs_both_fields(run, make_account, gbp, usd) ->
     nan_split = TransactionDetails(category_splits=(CategorySplit("x", Decimal("NaN")),))
     with pytest.raises(FinanceValidationError):
         await run(upsert_connector_transaction, _tx(conn.id, a, b, gbp, "5.00", details=nan_split))
+
+
+def _cancelling(connection_id, a, b, gbp, external_id: str, cancels, amount: str = "5.00"):
+    return dataclasses.replace(
+        _tx(connection_id, a, b, gbp, amount),
+        external_id=external_id,
+        cancels_transaction_id=cancels,
+    )
+
+
+async def test_a_connector_transaction_records_what_it_cancels(
+    session, run, make_account, gbp
+) -> None:
+    conn = await _connection(run)
+    a, b = await make_account(name="A"), await make_account(name="B")
+    first, _ = await run(upsert_connector_transaction, _tx(conn.id, a, b, gbp, "5.00"))
+    second, _ = await run(
+        upsert_connector_transaction, _cancelling(conn.id, b, a, gbp, "tx_2", first.id)
+    )
+    assert first.cancels_transaction_id is None
+    assert second.cancels_transaction_id == first.id
+    assert (await ledger._load_transaction(session, second.id)).cancels_transaction_id == first.id
+
+
+async def test_the_cancellation_link_is_replaced_in_place(session, run, make_account, gbp) -> None:
+    conn = await _connection(run)
+    a, b = await make_account(name="A"), await make_account(name="B")
+    first, _ = await run(upsert_connector_transaction, _tx(conn.id, a, b, gbp, "5.00"))
+    linked = _cancelling(conn.id, b, a, gbp, "tx_2", first.id)
+    second, _ = await run(upsert_connector_transaction, linked)
+    unlinked, outcome = await run(
+        upsert_connector_transaction, dataclasses.replace(linked, cancels_transaction_id=None)
+    )
+    assert outcome == "updated"
+    assert unlinked.id == second.id
+    assert unlinked.cancels_transaction_id is None
+    _, outcome = await run(
+        upsert_connector_transaction, dataclasses.replace(linked, cancels_transaction_id=None)
+    )
+    assert outcome == "unchanged"
+    relinked, outcome = await run(upsert_connector_transaction, linked)
+    assert (outcome, relinked.cancels_transaction_id) == ("updated", first.id)
+
+
+async def test_a_transaction_cannot_cancel_one_that_is_not_there(run, make_account, gbp) -> None:
+    conn = await _connection(run)
+    a, b = await make_account(name="A"), await make_account(name="B")
+    with pytest.raises(FinanceValidationError):
+        await run(
+            upsert_connector_transaction,
+            _cancelling(conn.id, a, b, gbp, "tx_2", uuid.uuid4()),
+        )
+
+
+async def test_a_void_cancellation_holds_nothing(session, run, make_account, gbp) -> None:
+    conn = await _connection(run)
+    a, b = await make_account(name="A"), await make_account(name="B")
+    first, _ = await run(upsert_connector_transaction, _tx(conn.id, a, b, gbp, "5.00"))
+    voided, _ = await run(
+        upsert_connector_transaction, _cancelling(conn.id, b, a, gbp, "tx_2", first.id)
+    )
+    await run(void_transaction, voided.id)
+    other, _ = await run(
+        upsert_connector_transaction, _cancelling(conn.id, b, a, gbp, "tx_3", first.id)
+    )
+    assert other.cancels_transaction_id == first.id
+    # The void one keeps its link as it was voided.
+    kept = await session.scalar(
+        text("select cancels_transaction_id from finance.transactions where id = :i"),
+        {"i": voided.id},
+    )
+    assert kept == first.id
+
+
+async def test_a_transaction_is_cancelled_by_at_most_one(run, make_account, gbp) -> None:
+    conn = await _connection(run)
+    a, b = await make_account(name="A"), await make_account(name="B")
+    first, _ = await run(upsert_connector_transaction, _tx(conn.id, a, b, gbp, "5.00"))
+    await run(upsert_connector_transaction, _cancelling(conn.id, b, a, gbp, "tx_2", first.id))
+    with pytest.raises(FinanceValidationError):
+        await run(upsert_connector_transaction, _cancelling(conn.id, b, a, gbp, "tx_3", first.id))
+
+
+async def test_upsert_updates_income_kind(run, make_account, gbp) -> None:
+    conn = await _connection(run)
+    a, b = await make_account(name="A"), await make_account(name="B")
+    created, _ = await run(upsert_connector_transaction, _tx(conn.id, a, b, gbp, "5.00"))
+    assert created.details.income_kind is None
+    tx = _tx(conn.id, a, b, gbp, "5.00", details=TransactionDetails(income_kind="dividend"))
+    updated, outcome = await run(upsert_connector_transaction, tx)
+    assert outcome == "updated"
+    assert updated.id == created.id and updated.details.income_kind == "dividend"
+    assert (await run(upsert_connector_transaction, tx))[1] == "unchanged"
