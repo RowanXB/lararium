@@ -54,6 +54,23 @@ nothing after every heal:
 - E7 decisions survive a later file and a re-sync: a rejected transfer stays rejected, its
   records on Unassigned, and unpaired records are never linked again.
 
+Records naming a bank account (`payee_scenarios`): one registered to an account, or the
+payee, a bank account registered to none and held by a drawn set of own accounts, maybe none
+(account type catalog design §8.1; its holders registered before the rows arrive, or after
+them, which matches again), beside other sides naming nobody (some printing the connected
+account's sort code alone) and noise, some rows not marked bank transfers. Run once as it is
+and once with a drawn set of accounts given a type funded by bank transfer (§8.2;
+`funding_scenarios`), checking M4's invariants after every heal, and at the end of each run:
+- E8 the payee identifies its record to its holders only: its record identifies no account
+  (no holder) yet names a bank account (names_account), and its every edge is ONE_SIDED,
+  with a record that identifies no account on one of the payee's holder accounts, or with
+  one naming its own account.
+- E10 funding changes only the pairs of unmarked records naming nobody on those accounts:
+  every other same-currency edge of the pair relation (card and cross-currency edges are
+  outside it), with its tier, is the same in both runs, and each one funding adds is
+  ONE_SIDED, with a record naming the deposit's account or the payee the deposit's account
+  holds.
+
 Settings and example counts are the "ci" and "deep" profiles' (tests/finance/conftest.py)."""
 
 import sys
@@ -70,7 +87,8 @@ from hypothesis import strategies as st
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from lararium.modules.finance.accounts import AccountRecord
+from lararium.modules.finance.account_types import keys_funded_by
+from lararium.modules.finance.accounts import AccountRecord, set_type_key
 from lararium.modules.finance.identifiers import assign_identifier, get_or_create_identifier
 from lararium.modules.finance.system_accounts import system_account_ids
 from lararium.modules.finance.transfers import (
@@ -78,11 +96,12 @@ from lararium.modules.finance.transfers import (
     TransferSettings,
     list_transfers,
     load_transfer_settings,
+    register_holders_and_rematch,
     reject,
     unpair,
 )
 from lararium.modules.finance.transfers.contra import eligible_records
-from lararium.modules.finance.transfers.pairs import WEAK, pair_relation
+from lararium.modules.finance.transfers.pairs import ONE_SIDED, WEAK, pair_relation
 
 from ..importing.staging_helpers import isolated_example
 from .conftest import (
@@ -906,3 +925,285 @@ async def test_e5_waits_for_no_record_whose_row_pairs_with_another(
     order: list[Item] = [("row", "t0-out"), ("row", "t1-out"), ("row", "t1-in")]
     async with isolated_example(session):
         await _run(h, scenario, order, every_heal_twice=True)
+
+
+# Records naming a bank account (E8 and E10).
+PAYEE = "707070:70707070"  # registered to no account; held by `holders`, maybe none
+PAYEE_ACCOUNTS = ("A", "B", "C", CONNECTED)
+# The bank account an account is registered under, when a row names it.
+DIRECT = {
+    "A": "717171:71717171",
+    "B": "727272:72727272",
+    "C": "737373:73737373",
+    CONNECTED: "747474:74747474",
+}
+
+
+@dataclass(frozen=True)
+class PayeeRow:
+    """A row: one naming a bank account (`payee`), the one registered to the account
+    `names`, or the payee when `names` is None; or one naming nobody, its import row
+    printing a sort code alone or nothing."""
+
+    key: str
+    account: str
+    quantity: Decimal  # signed
+    day: date
+    payee: bool = False
+    names: str | None = None
+    sort_code: str | None = None
+
+    @property
+    def connected(self) -> bool:
+        return self.account == CONNECTED
+
+
+@dataclass(frozen=True)
+class PayeeScenario:
+    targets: tuple[str, ...]  # the accounts registered under their DIRECT bank account
+    holders: frozenset[str]  # the accounts holding the payee
+    rows: tuple[PayeeRow, ...]  # in the order they arrive
+    registered_first: bool  # the payee's holders are registered before the rows, else after
+
+    @property
+    def complete(self) -> tuple[date, date]:
+        days = [r.day for r in self.rows]
+        return min(days) - timedelta(days=7), max(days) + timedelta(days=7)
+
+
+@st.composite
+def payee_scenarios(draw: st.DrawFn) -> PayeeScenario:
+    targets = draw(st.lists(st.sampled_from(PAYEE_ACCOUNTS), min_size=1, max_size=4, unique=True))
+    holders = frozenset(draw(st.lists(st.sampled_from(PAYEE_ACCOUNTS), max_size=3, unique=True)))
+    rows: list[PayeeRow] = []
+    for index in range(draw(st.integers(1, 4))):
+        account = draw(st.sampled_from(PAYEE_ACCOUNTS))
+        quantity = draw(st.sampled_from(AMOUNTS)) * draw(st.sampled_from((-1, 1)))
+        day = START + timedelta(days=draw(st.integers(0, 3)))
+        names = draw(st.sampled_from((*targets, None)))
+        rows.append(PayeeRow(f"p{index}", account, quantity, day, True, names))
+        if draw(st.integers(0, 3)) == 0:
+            continue  # no other side
+        # Its other side, naming nobody: on the account it names (or one holding the payee),
+        # else elsewhere.
+        others = [a for a in PAYEE_ACCOUNTS if a != account]
+        named = [names] if names is not None else sorted(holders)
+        fitting = [a for a in named if a in others]
+        other = draw(st.sampled_from(fitting or others))
+        # An imported one may print the connected account's sort code alone (weak_tier's).
+        weak = account == CONNECTED and other != CONNECTED and draw(st.booleans())
+        rows.append(
+            PayeeRow(
+                f"p{index}-other",
+                other,
+                -quantity,
+                day + timedelta(days=draw(st.sampled_from((0, 0, 1, -1)))),
+                sort_code=_identifier(CONNECTED).split(":")[0] if weak else None,
+            )
+        )
+    for index in range(draw(st.integers(0, 2))):
+        account = draw(st.sampled_from(PAYEE_ACCOUNTS))
+        quantity = draw(st.sampled_from(AMOUNTS)) * draw(st.sampled_from((-1, 1)))
+        day = START + timedelta(days=draw(st.integers(0, 5)))
+        rows.append(PayeeRow(f"n{index}", account, quantity, day))
+    return PayeeScenario(
+        tuple(targets),
+        holders,
+        tuple(draw(st.permutations(rows))),
+        registered_first=draw(st.booleans()),
+    )
+
+
+def describe_payee(scenario: PayeeScenario) -> str:
+    when = "before" if scenario.registered_first else "after"
+    lines = [
+        f"registered under their bank account: {', '.join(scenario.targets)}",
+        f"the payee is held by {', '.join(sorted(scenario.holders)) or 'nobody'},"
+        f" registered {when} the rows",
+    ]
+    for r in scenario.rows:
+        if r.payee:
+            shows = f"names {r.names or 'the payee'}"
+        else:
+            shows = f"names nobody, prints {r.sort_code or 'nothing'}"
+        lines.append(f"row {r.key}: {r.account} {r.quantity} on {r.day:%a %d %b}, {shows}")
+    return "\n".join(lines)
+
+
+# Accounts funded by bank transfer (account type catalog design §8.2; E10).
+# A typed bank account here stands in for a Trading 212 one: the engine reads only type_key.
+FUNDED_KEY = min(keys_funded_by("bank_transfer"))
+
+
+@dataclass(frozen=True)
+class FundingScenario:
+    payee: PayeeScenario
+    unmarked: frozenset[str]  # the rows (keys) not marked a bank transfer
+    funded: frozenset[str]  # the accounts given a type funded by bank transfer
+
+    def affected(self) -> frozenset[str]:
+        """The rows the funding arm may apply to: unmarked, naming nobody (no payee, no
+        sort code printed) and on a funded account."""
+        return frozenset(
+            r.key
+            for r in self.payee.rows
+            if r.key in self.unmarked
+            and not r.payee
+            and r.sort_code is None
+            and r.account in self.funded
+        )
+
+
+@st.composite
+def funding_scenarios(draw: st.DrawFn) -> FundingScenario:
+    payee = draw(payee_scenarios())
+    # Each row and account drawn on its own, so a row is as likely unmarked on a funded
+    # account as not.
+    unmarked = {r.key for r in payee.rows if draw(st.booleans())}
+    funded = {a for a in PAYEE_ACCOUNTS if draw(st.booleans())}
+    funded = funded or {draw(st.sampled_from(PAYEE_ACCOUNTS))}
+    return FundingScenario(payee, frozenset(unmarked), frozenset(funded))
+
+
+type Edges = dict[tuple[str, str], int]
+
+
+async def _funding_run(h: Harness, scenario: FundingScenario, funded: frozenset[str]) -> Edges:
+    """One run of the payee scenario, its `unmarked` rows not marked bank transfers, and the
+    `funded` accounts typed FUNDED_KEY, heal after every row (checking M4's invariants);
+    returns the pair relation's same-amount edges (both ways round), by row keys."""
+    payee = scenario.payee
+    accounts = {name: await h.imported_bank(name) for name in PAYEE_ACCOUNTS[:3]}
+    bank = await h.connected_bank(CONNECTED)
+    await h.run(assign_identifier, bank.account.id, "uk_bank_account", CONNECTED_ID)
+    accounts[CONNECTED] = bank.account
+    for name in sorted(funded):
+        await h.run(set_type_key, accounts[name].id, FUNDED_KEY)
+    directly = {
+        name: (
+            await h.run(assign_identifier, accounts[name].id, "uk_bank_account", DIRECT[name])
+        ).id
+        for name in payee.targets
+    }
+    payee_id = await h.run(get_or_create_identifier, "uk_bank_account", PAYEE)
+
+    async def register() -> None:
+        held = [accounts[name].id for name in sorted(payee.holders)]
+        await h.run(register_holders_and_rematch, "uk_bank_account", PAYEE, held)
+        await assert_consistent(h.session)
+
+    if payee.registered_first:
+        await register()
+    posted: dict[str, UUID] = {}
+    for row in payee.rows:
+        value, identifier = None, None
+        if row.payee and row.names is not None:
+            value, identifier = DIRECT[row.names], directly[row.names]
+        elif row.payee:
+            value, identifier = PAYEE, payee_id
+        bank_transfer = row.key not in scenario.unmarked
+        if row.connected:
+            record = await h.connector_tx(
+                bank,
+                str(row.quantity),
+                external_id=row.key,
+                occurred_at=datetime.combine(row.day, time(), UTC),
+                identifier_id=identifier,
+                bank_transfer=bank_transfer,
+            )
+            posted[row.key] = record.id
+        else:
+            sort_code, number = value.split(":") if value else (row.sort_code, None)
+            posted[row.key] = await h.statement_row(
+                accounts[row.account],
+                str(row.quantity),
+                day=row.day,
+                details=RowDetails(sort_code=sort_code, account_number=number),
+                identifier_id=identifier,
+                bank_transfer=bank_transfer,
+                complete=payee.complete,
+                key=row.key,
+            )
+        await h.heal()
+        await assert_consistent(h.session)
+    if not payee.registered_first:
+        await register()  # matches every record naming the payee again, and heals
+    assert await h.heal() == 0
+
+    system = await system_account_ids(h.session)
+    relation = await pair_relation(h.session, system, await load_transfer_settings(h.session))
+    # E8
+    held = {accounts[name].id for name in payee.holders}
+    for row in payee.rows:
+        if row.payee and row.names is None:
+            x = relation.records[posted[row.key]]
+            assert (x.holder, x.names_account) == (None, True), row.key
+            for other, tier in relation.tiers.get(x.id, {}).items():
+                y = relation.records[other]
+                assert tier == ONE_SIDED, (row.key, tier)
+                assert y.holder == x.account_id or (y.account_id in held and not y.identified), (
+                    row.key
+                )
+    keys = {transaction_id: key for key, transaction_id in posted.items()}
+    return {
+        (keys[r], keys[c]): tier for r, found in relation.tiers.items() for c, tier in found.items()
+    }
+
+
+@given(scenario=funding_scenarios())
+async def test_funding_changes_only_the_pairs_of_unmarked_deposits_on_funded_accounts(
+    session: AsyncSession,
+    run: Run,
+    ids: SystemIds,
+    imported_bank: ImportedBank,
+    statement_row: StatementRow,
+    duplicate_row: DuplicateRow,
+    connected_bank: MakeConnected,
+    connector_tx: ConnectorTx,
+    heal: Heal,
+    scenario: FundingScenario,
+) -> None:
+    """E10: marking a set of accounts as funded by bank transfer never changes any pair
+    (an edge of the pair relation, with its tier) that involves no unmarked record naming
+    nobody on those accounts; each pair it adds is ONE_SIDED, between such a record and
+    one naming its account. It compares the same-currency tiers (PairRelation.tiers): card
+    and cross-currency edges are outside it, and the scenarios have neither. (A transfer may
+    still change: a deposit that gains a pair can take an identified record's only candidate
+    from it.)"""
+    note(describe_payee(scenario.payee))
+    note(f"unmarked rows {sorted(scenario.unmarked)}, funded accounts {sorted(scenario.funded)}")
+    h = Harness(
+        session,
+        run,
+        ids,
+        imported_bank,
+        statement_row,
+        duplicate_row,
+        connected_bank,
+        connector_tx,
+        heal,
+    )
+    async with isolated_example(session):
+        plain = await _funding_run(h, scenario, frozenset())
+    async with isolated_example(session):
+        funded = await _funding_run(h, scenario, scenario.funded)
+    affected = scenario.affected()
+    assert {pair: tier for pair, tier in funded.items() if not affected & set(pair)} == plain
+    rows = {r.key: r for r in scenario.payee.rows}
+    added = {pair: tier for pair, tier in funded.items() if affected & set(pair)}
+    for (r, c), tier in added.items():
+        deposit, other = (rows[r], rows[c]) if r in affected else (rows[c], rows[r])
+        assert tier == ONE_SIDED, (r, c, tier)
+        if other.names is None:
+            assert deposit.account in scenario.payee.holders, (r, c)
+        else:
+            assert other.names == deposit.account, (r, c)
+
+    event(f"payee holders: {len(scenario.payee.holders)}")
+    event(f"holders registered {'before' if scenario.payee.registered_first else 'after'}")
+    event(f"funded accounts: {len(scenario.funded)}")
+    event(f"unmarked rows: {len(scenario.unmarked)}")
+    if added:
+        event("an unmarked deposit on a funded account gained a pair")
+    elif affected:
+        event("an unmarked deposit on a funded account, with no pair")

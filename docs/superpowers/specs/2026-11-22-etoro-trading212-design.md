@@ -293,8 +293,8 @@ Every record is one connector transaction. Fees and taxes are separate postings 
 - **Cash events, statement only** (key per §5.3):
   - "Transfer GBP → USD" / "Transfer USD → GBP": ± `Amount` USD, a transfer leg identified as eToro Money (§5.12);
   - "Deposit Conversion Fee", "Withdrawal Conversion Fee": no postings (the fee is netted in the transfer; `Realized Equity Change` is 0); typed, and used as the conversion's fee (§5.12);
-  - "Withdraw Request" (− USD) and "Withdraw Request Cancelled" (+ USD): through `transfer_contra`, `bank_transfer` true (§5.12);
-  - "Withdraw Fee" and "Withdraw Fee Cancelled": fee postings, against Unassigned;
+  - "Withdraw Request" (− USD) and "Withdraw Request Cancelled" (+ USD): through `transfer_contra`, `bank_transfer` true (§5.12), unless they are a cancelled pair: then both post against In transit, the cancellation linked to its request (`cancels_transaction_id`), and neither is spending or income (cancelled-withdrawal design, `2026-11-27-etoro-cancelled-withdrawal-design.md`, §4.1, §4.3);
+  - "Withdraw Fee": a fee posting, against Unassigned. "Withdraw Fee Cancelled" moves nothing: its refund is a positive "Withdraw Fee" row. A fee and its refund are a cancelled pair as a request and its cancellation are, against In transit, the refund linked to its fee (same design);
   - dividends (with withholding tax from the Dividends sheet as a separate fee posting), overnight fees, SDRT, interest, refunds, credits, adjustments, stocks lending: against Unassigned;
   - any other Type is flagged and not posted.
 - **The ledger's cash equals the statement's balance.** The cash a row moves is its `Realized Equity Change`, except open and close rows, whose cash is the `Amount` (− for an open, + for a close), and "Withdraw Fee Cancelled", which moves nothing (its fee was already refunded by a positive "Withdraw Fee" row; in the owner's data both `Balance` and `Realized Equity` stay unchanged on it while its `Realized Equity Change` is positive). Rows sharing one second are not listed in balance order, so the check is per second: the balance after the second's rows equals the balance before plus their cash. (Task 0, 2026-11-23: this holds on every second of the owner's statement.)
@@ -318,6 +318,8 @@ Every field goes to its ledger home when it has one (dates to the transaction; q
 
 - **Trading 212**: each sync records each position's `currentPrice` (instrument currency) for the day (source `trading212`); each fill records its price on its day. There is no historical price endpoint; days before the connection with neither a fill nor another source's price show as `missing_price` (§7).
 - **eToro**: daily candles back to each held instrument's first open date, and each sync's current rate, recorded as prices in asset currency (source `etoro`).
+  - **A candle's day** is the UTC date of its `time` plus 12 hours. eToro stamps each day's candle at midnight in Israel: 22:00 UTC the evening before (UTC+2), 21:00 UTC in summer (UTC+3). Half a day later lands on the trading day under either offset, with no time zone to know, and a candle stamped at midnight UTC keeps its date. Candles are asked for by the same rule: the days `start` to `end` are `from` noon UTC the day before `start` `to` noon UTC on `end` (exclusive), so the first open day's candle is fetched. A cursor fetched before this rule (no `candles_rule`) asks again from each held instrument's first open, once.
+  - A replay (a new normalizer version) writes every price the connection's records give and removes an `etoro` price an earlier version filed on one of its candles' UTC dates (a Sunday for Monday's) that none of them gives now, in an instrument and currency the replay prices. Prices name no connection, so only a price still holding a close one of the connection's stored copies of that candle gave (today's candle keeps its time while its close moves) is removed, and only while it holds it (the delete checks the value): one another eToro connection has written since is kept, unless it happens to equal such a close.
 - A later write for the same date replaces an earlier one from the same source.
 - **No FX rates are written by M6** (builder-check call). Valuation's `v1_fx_rate` takes the latest rate of any source, so a broker's execution rate (eToro's and Trading 212's include their conversion markup) would value every account's USD that day. The platforms' rates stay typed fields (`fxRate`, conversion rates, balance-history `exchangeRate`/`usdRate`). USD ↔ GBP for valuation keeps coming from the existing sources (IBKR's daily Conversion Rates for the owner). A day with no rate shows as `missing_fx`, as today.
 
@@ -361,7 +363,7 @@ Automatic same-currency pairing still requires equal amounts (builder-check call
 
 **Trading 212 Invest ↔ ISA** (`TRANSFER`, none yet): both rows are from connected accounts; with neither naming the other, they open no transfer by themselves. The connector identifies a `TRANSFER` as the account's sibling when the owner has exactly two Trading 212 connections, so the pair is mutually identified and matched by M4 (same currency, same amount). Task 0 cannot verify it (no data); the real check after the first such transfer does (§10).
 
-**eToro Money ↔ MoneyFarm.** MoneyFarm is a snapshots account and carries no identifier, so eToro Money's leg goes to Unassigned; MoneyFarm's balance moves in the same sync's snapshot, so net worth does not dip.
+**eToro Money ↔ MoneyFarm.** MoneyFarm is a snapshots account and carries no identifier, so eToro Money's leg goes to Unassigned; MoneyFarm's balance moves in the same sync's snapshot, so net worth does not dip. Superseded: the leg now posts on the MoneyFarm account itself, so the transfer is a move between own accounts and no flow (investment-returns design §4.2a, `etoro-norm-7`).
 
 ### 5.13 Notifications
 
@@ -406,7 +408,7 @@ Audit arguments never include keys.
 | eToro Money → Trading, statement not yet uploaded | GBP in In transit; "upload a statement" warning (§5.11, §5.12). |
 | A GBP → USD transfer with no conversion-fee row | Fee 0 (seen in the owner's data). |
 | Two transfers between eToro Money and Trading within the window | Each must be the only candidate; otherwise `several_candidates` for the owner. |
-| Withdraw Request then Withdraw Request Cancelled | Both post; they net to zero on the account. |
+| Withdraw Request then Withdraw Request Cancelled | Both post against In transit, the cancellation linked to its request; they net to zero on the account, and neither is spending or income (cancelled-withdrawal design §4). |
 | Two Monzo card deposits of the same amount minutes apart | Paired by time within N minutes when unique; else the owner pairs. |
 | A Trading 212 key without `pies:read` or `orders:read` | That part skipped, flagged once. |
 | Trading 212 pies endpoints removed | Their 404 skips pies, flagged once; positions already carry `quantityInPies`. |

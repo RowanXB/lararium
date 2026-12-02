@@ -248,7 +248,8 @@ other's only candidate, and it never makes a transfer on its own.
 ### Manual accounts: hybrid, with an opening snapshot
 
 Bank A has no connection, so it can't report its side of a transfer. Lararium posts an
-*inferred* transaction on it instead, as soon as it sees Monzo's side. For that to move Bank A's
+*inferred* transaction on it instead, as soon as it sees Monzo's side, unless a row of the same
+amount on Bank A may be that side (see *Needs attention* below). For that to move Bank A's
 balance:
 
 1. On the Accounts page, create the account with **Balance mode: Hybrid** (ledger type Asset,
@@ -312,10 +313,27 @@ Each transfer is one row, such as "Monzo → Bank A · 100.00 GBP".
     fixed order, as any pairing gives the same balances. Where one side's rows name no account,
     they are found by amount and date, like a single one: a payment from someone else of that
     amount on that day can be taken among them until your own arrives, and then they go here.
+    A row on a manual account that isn't taken by itself (see *Not listed in full*) is a
+    candidate like any other, so identical ones with such a row among them wait here too. On a
+    manual account no inferred transaction is posted beside the candidates, which would count
+    the money twice if one is the real row: net worth counts the amount in the In transit
+    account until you pair.
   - *Amount differs*: the two records name each other's accounts but their amounts differ.
     The page has no **Pair** for them: when both are money records, pair them through the API
     (`POST /api/v1/finance/transfers/{id}/pair` with `{"transaction_id": "<other>"}`; see
-    *Records that name no account* below), else Reject the transfer if it isn't one.
+    *Records that name no account* below), else Reject the transfer if it isn't one. A row of
+    the same amount on a manual account that isn't taken by itself, as under *Not listed in
+    full*, is listed too, with **Pair**, and no inferred transaction is posted beside it.
+  - *Not listed in full*: the transfer's one candidate is a row on a manual account that lies
+    in its window before the first day that account's uploads list in full, so it isn't taken
+    by itself (see *Imports and transfers* below). No inferred transaction is posted beside it,
+    which would count the money twice if the row is the real one. The account's balance is
+    right; net worth counts the amount in the In transit account until the review is paired.
+    Upload a statement that lists those days and the two pair by themselves if each is the
+    other's only candidate (if another transfer of the same amount competes for the row, both
+    are under *Several candidates*), or pair them yourself: the row is listed as a candidate,
+    with **Pair**. A transfer settled before history is not under review for it. A transfer
+    waiting for a manual account is never *Overdue*: it waits for an upload, not a connection.
   - *Overdue*: the other account has its own connection and hasn't reported its side within 7
     days.
 
@@ -383,6 +401,129 @@ dated Friday pairs with a Monzo payment any time on Wednesday; overdue after 7 d
 `finance.transfers` setting; no page changes them yet. Each is a whole number of days from 1 to
 3650, and the two windows together must be shorter than 7 days, so a weekly transfer never pairs
 with the next week's.
+
+## The Overview
+
+The Overview shows the dates you pick (a preset, or any two days up to today): net worth and how
+much it changed, income, spending and what is left over, bars of both by day, week or month,
+spending by category, where your money is, where it went (by payee) and the holdings on the last
+day. All of it is in the currency you pick (see [Investment returns and
+currencies](#investment-returns-and-currencies)).
+
+**What counts as income and spending.** Money that comes into or leaves your accounts:
+everything a transaction posts to an income, expense or equity account, Unassigned included,
+except Opening balances. A transfer between your own accounts is neither, nor is a trade, nor a
+security arriving from nowhere (a corporate action). Spending the bank marks as not spending
+(Monzo's `include_in_spending`) is left out. A category is whatever the source gave; a
+transaction without one is Uncategorised. A payment in a currency with no FX rate that day is
+left out, and the page says how many.
+
+**Hiding an account.** On Accounts, the eye on an asset or liability account hides it from the
+Overview; the ledger and the Accounts page are unchanged. A hidden account counts as someone
+else's: its balance is left out of net worth and holdings, and so is money on its way to or from
+it in In transit. Money moved between it and an account still shown (a transfer, or a Monzo pot
+move) is spending when it leaves and income when it arrives, on the day the shown side moved, so
+net worth's change and income less spending agree. The Overview lists these moves per hidden
+account, apart from categories and payees.
+
+### Known limits
+
+- Income and spending are read in more than one query. If a sync pairs a transfer between two
+  of them, that one load can count the transfer's amount twice; loading the page again shows it
+  right. Nothing stored is affected.
+
+## Investment returns and currencies
+
+**Investment returns and FX gains count as income.** Over the dates you pick, what each holding
+gained or lost is income, beside interest and dividends. A holding is one instrument in one
+account. Its gain is its value at the end, less its value the day before the start, less what
+went in or came out in between (a buy, a sale, a transfer, a reward), each valued on its day. So
+a buy at the market price adds no gain, a split adds none, a reward is counted once (as reward
+income, then only its later moves), and a move between two of your own accounts cancels out.
+A security's gain (shares, funds, bonds, coins, stablecoins included) is **Investment returns**.
+Cash in a currency other than the one reported in rises and falls with the rate: that is **FX
+gains**; cash in the report currency has none. A US share's gain in a GBP report includes the
+dollar's move, all of it as investment return. A loss is a negative amount and lowers income;
+the Overview shows it below the other categories in the spending colour. Nothing is stored:
+every figure is computed when a page asks for it.
+
+For example (invented figures): 10 shares are worth £1,000 the day before the start; you buy 5
+more for £510; at the end the 15 are worth £1,560. The range's return is 1,560 − 1,000 − 510 =
+£50.
+
+**Trade fees come off returns, not spending.** A fee posted in the same transaction as a trade
+(IBKR's commission, Trading 212's fees on an order, Binance's spot commission, often paid in
+BNB) is not spending. It is taken off the traded holding's gain, so a return is net of its fees,
+and the Income and Investments pages show the fees as their own figure. Had the buy above
+carried a £2 commission, the return would be £48 and spending would not change. Other fees stay
+as they were: a bank's fee or a currency conversion's fee is spending, and a coin paid as a
+withdrawal or network fee is its own part of the reconciliation line below.
+
+**The Investments page.** The fourth tab under Overview. For the dates and currency you pick it
+lists each holding, grouped by account or by kind (shares, ETF, crypto, cash and so on), with
+its quantity, cost, value, gain since bought (amount and percentage), gain over the range (the
+number the Income page counts, when no price or rate is missing) and fees; then every sale in the
+range with its proceeds, cost, realised gain and fees. Cash is listed with its FX gain only. An account in snapshots mode (the
+MoneyFarm ISA) is not listed: it reports balances, not trades, so it has no cost and no gain.
+
+**Average cost.** A holding's cost is its average cost, replayed from every posting since the
+ledger's first day, oldest first. A buy adds its price and its fee. A sale takes the average cost
+of what it sold; its realised gain is the proceeds, less its fee, less that cost. A move in kind
+between your own accounts carries its average cost with it. A reward comes in at its income
+value. A split changes the quantity, not the cost. Costs are in the report currency at each
+event's day, so switching currency recomputes them. For example (invented figures): buy 10 at
+£100 and 10 at £120, without fees, and the average is £110; sell 5 at £130 with a £1 fee, and
+the realised gain is 650 − 1 − 550 = £99, leaving 15 at a cost of £1,650.
+
+**Unknown cost.** Some quantity arrives without a price paid: an opening balance, a security
+moved in from outside your accounts, quantity a hybrid account's snapshot adds, and the new
+shares of a Trading 212 acquisition (Trading 212 books each fill as its own transaction, so
+nothing carries the old shares' cost to the new ones). That part is of unknown cost. The page
+gives the figures of the rest with a mark (*) and says how much is unknown, or shows "unknown"
+when all of it is; a sale from such quantity shows its cost and realised gain the same way. The
+totals do the same: their value is every holding's, while their cost and gain since bought are
+the known part's, marked, and the page says what that part is worth.
+
+**The reconciliation line.** Net worth's change over the range is income less spending, plus the
+parts that are neither. The Overview shows them, when not zero, in one line under income and
+spending ("Net worth also changed by"):
+
+- **Moved in kind**: securities arriving from or leaving to outside your accounts, at market
+  value. An opening balance inside the range counts here: it is where history starts.
+- **Coins spent on fees**: a coin paid as a withdrawal or network fee, at market value.
+- **Unexplained**: a hybrid account's snapshot that differs from its postings, valued on the
+  snapshot's day and never counted as a gain; and the change of an account in snapshots mode
+  (MoneyFarm) less the money moved in or out of it. Money eToro Money moves to or from MoneyFarm
+  is a move between your own accounts; money reaching MoneyFarm any other way (a bank transfer
+  straight to it) shows as spending and as unexplained.
+- **Not counted as spending**: money leaving that the bank marks as not spending.
+
+Amounts without a price or an FX rate are left out, and the page says how many.
+
+**The currency picker.** The Overview, Income, Spending and Investments pages each have a
+Currency picker listing the ledger's currencies, and every figure is then computed in the one
+picked, with the ECB's rates for each day. It starts on the reporting currency setting and never
+changes it. The pick is kept in this browser and in the page's address (`?currency=USD`), so a
+link opens in the same currency; a link's currency becomes the pick for the other tabs too (a
+code that is no currency of the ledger is ignored). A day
+without a rate for a currency leaves its amounts out, as a missing price does.
+
+### Known limits
+
+- A daily breakdown (`bucket=day` on `/finance/cash-flow` and `/finance/income`) covers at most
+  366 days. The pages break down by day only up to about six weeks.
+- Average cost is the only method: no FIFO, and no tax figures (no same-day or 30-day matching,
+  no capital-gains summary).
+- A holding missing a price or rate on a day is left out of the gain of each period that day
+  bounds: the Income page's periods (days, weeks, months), the whole range on the Investments
+  page. So the two can differ, either way: a holding bought before its first price shows a
+  gain on the Investments page while the Income page leaves out its periods until then, and one
+  priced only from mid-range is left out of the Investments range while the Income page counts
+  its later months. Each page counts what it left out as missing.
+- An IBKR corporate action whose rows are booked on different days, with the range ending between
+  them, shows a loss in that range that the next range gives back: a range counts only the rows
+  booked by its end. A trade of its shares between those days can show a different cost once
+  the range covers the later rows, since the cost pools take the whole action on its first day.
 
 ## Connecting Interactive Brokers
 
@@ -484,8 +625,8 @@ you are connecting.
 
 ### 2. Add the connection
 
-On Connections, under **Add Trading 212**, enter a display name, choose the **Account type**
-(Invest or Stocks ISA), paste the API key and API secret, and choose **Add Trading 212**.
+On Accounts → Add account, pick **Trading 212 Invest** or **Trading 212 Stocks ISA**, enter a
+display name, paste the API key and API secret, and choose **Add Trading 212**.
 Lararium checks the key with Trading 212 first, and refuses a key whose account is already
 connected.
 
@@ -513,8 +654,43 @@ interest) are stored and flagged but not posted: the API posts those, and how th
 the API's has not been seen yet. If the export and the API state an amount, a currency or a
 booking date differently, Lararium opens a [review item](#review-items).
 
+The export's `Notes` also say which kind of movement a deposit or withdrawal is, and the record
+takes that as evidence (see [Transfers](#transfers) below): empty Notes mean a move from or to
+another of your Trading 212 accounts, `Transaction ID: …` an external deposit, and `Sent to Bank
+Account …` a withdrawal to that bank account. Notes of another form refuse the file, naming the
+row's line and the rule, never its value. A record the export doesn't cover (API only) has no
+such evidence. An upload that brings Notes later re-pairs the records it changes.
+
 A warning that Lararium's cash differs from Trading 212's report, raised before an upload,
 stays until the next sync checks again, even when the upload supplied the missing record.
+
+### Cash ISA (no API)
+
+A Trading 212 Cash ISA has no API. Add it as an account of its own, then upload the CSV from the
+app's History page: on Accounts → Add account pick the **Trading 212 Cash ISA** tile and upload
+the History CSV there (the upload uses the ready profile itself). Give the account's opening
+date in the form's **Opened on** field: an export from that day then speaks for the days before
+it too, so a deposit on the day the account opened pairs with your bank's payment. Each export
+must start on the account's first day or on a day an earlier upload covers. Keep the export's file name as Trading
+212 gives it (`from_<YYYY-MM-DD>_to_<YYYY-MM-DD>_….csv`): it carries the period the export lists,
+every day of it in full but the last, which the export may have been taken partway through. A
+renamed export lists in full every day from its first row's to the day before its last row's,
+and its upload warns that the file name gives no period. Interest rows import as ordinary rows
+until their `Action` is known.
+
+The History CSV's `Notes` say which kind each `Deposit` or `Withdrawal` is, and the ready
+profile reads them (its `family_notes` option, see [Profiles](#profiles)): empty Notes are a
+move from or to another of your Trading 212 accounts, `Transaction ID: …` a deposit from
+outside, `Sent to Bank Account …` a withdrawal to that bank account (its sort code and
+account number are read, so it names your own account there and pairs with that account's
+receipt). A row with Notes of another form is an error and blocks the batch, so a change in
+Trading 212's wording is seen at once. A batch committed before Lararium read the Notes has no such evidence on its rows (they
+pair by the two-minute rule meanwhile, see [Transfers](#transfers)): roll each back and upload
+its file again from the account's **Upload file** tile.
+
+Adding a family account (or giving one its type) with no history listed from its opening makes
+matched Invest to Stocks ISA moves come apart, to Unassigned, until that account's file from its
+opening is uploaded.
 
 ### Transfers
 
@@ -536,8 +712,56 @@ stays until the next sync checks again, even when the upload supplied the missin
   identifiers](#registering-identifiers)). When two candidates fit (two accounts receiving
   the same amount close together, say), the transfer waits under Needs attention on the
   Transfers page: **Pair** the right one.
-- **Invest ↔ ISA.** With exactly two Trading 212 connections, one Invest and one ISA, a
-  transfer between them pairs by itself.
+- **Bank top-ups to a payee shared by several accounts.** If your bank pays Trading 212 Invest,
+  Stocks ISA and Cash ISA through one bank account (one sort code and account number), the
+  payment doesn't say which of them it went to: its payment reference isn't fixed, so it can't
+  tell them apart. Register the bank account once as held by all of them, in the API only, with
+  `POST /api/v1/finance/accounts/identifiers/holders` and `{"kind": "uk_bank_account",
+  "value": "<sort code> <account number>", "account_ids": ["<account id>", ...]}`
+  (placeholders; use what your banking app shows, the sort code as in 11-22-33 or 112233). One
+  call replaces its whole set of holders, and an empty `account_ids` list removes them. A bank
+  account is either registered to one account (as in [Registering
+  identifiers](#registering-identifiers)) or held by several, never both; while it has holders
+  it is no suggestion and can't be dismissed. Lararium then goes through the whole history: a
+  bank transfer to that payee pairs with the one deposit of the same amount in its window on
+  any of the holder accounts that may be a bank transfer (one marked as such, or, on Trading
+  212 Invest, Stocks ISA and Cash ISA, one naming nobody; a Trading 212 dividend, fee,
+  interest payment or order fill is never one). It never pairs with a record on an account outside the
+  holders, even one naming your bank account. Until it pairs, the payment stays on
+  Unassigned. When it can't pair (deposits on two of the holders fit, or the only one is
+  refused by the coverage check, which asks it of every manual or imported holder: the real
+  deposit may be on any of them, hidden in its opening), no transfer is opened and nothing prompts you: the payment
+  shows only on Unassigned, like an unpaired card payment, and a held payee is never settled
+  before history or given a placeholder. Find such a payment on Unassigned and pair the right
+  one by hand (`GET /api/v1/finance/transactions/{id}/pair-candidates`, then `POST
+  /api/v1/finance/transactions/{id}/pair`, as for records that name no account, above). Card
+  top-ups still pair by the card rule above, and card evidence comes first: a deposit that has
+  a card-payment candidate is not paired as a bank transfer by its account's funding. A pair
+  made this way shows **Reject** on the Transfers page, not Unpair, like a card pair: neither
+  record is a transfer without the other. A transfer between your Trading 212 accounts names
+  their family, not the payee, so it is never taken as such a top-up (see below), and neither
+  is a deposit that is its other side.
+- **Between your Trading 212 accounts.** A Trading 212 TRANSFER names no account on the other
+  side, so the accounts of the Trading 212 family (Invest, Stocks ISA and Cash ISA, however
+  many you have added, whatever their status) jointly hold one identifier and the TRANSFER names
+  it. It then pairs only within the family, by amount, when it is the only candidate and both
+  sides have a time within two minutes of each other (Trading 212 books both sides of a move in
+  the same second), and is never taken as a bank top-up or a card payment. The other side is
+  another TRANSFER (the API's), or a Cash ISA row its Notes say is a move within the family
+  (empty Notes, see the export and the Cash ISA above), or a row naming nobody read without
+  Notes. A deposit or withdrawal in the API is never a move's other side, even seconds from
+  one: its type says the money came from or went outside, unless its export row's empty Notes
+  say otherwise. So it still pairs with your bank's payment, and a withdrawal made right after
+  a move pairs with its bank receipt. When several same-amount candidates fit, the one within
+  two minutes of the other is taken, so repeated top-ups of the same amount pair one by one;
+  equal moves out of two accounts into the Cash ISA pair with its identical rows in time
+  order. What can't be told apart waits under Needs attention or on Unassigned: pair it by
+  hand. A move whose counterpart may be in a manual account's unlisted days isn't taken by
+  itself: upload that account's file for those days. A move whose other side is more than two
+  minutes away doesn't pair by itself, Notes or not: pair it by hand. A withdrawal to your card
+  (Apple Pay) arrives on Monzo hours later as a refund from another merchant id, so it doesn't
+  pair by itself either: pair it by hand. Adding an account of the family, giving one its type
+  or clearing it, re-checks the transfers at once.
 
 ### Warnings
 
@@ -687,6 +911,193 @@ itself.
   statement that covers it).
 - Between Monzo's sync and Trading 212's, a card deposit shows as spending on Unassigned and
   net worth dips by it, until both sides are in.
+- Lararium knows only the accounts added to it. With a Trading 212 account you haven't added (a
+  SIPP, a Crypto account, a Cash ISA) and exactly one other added, a move to it is named as
+  that other account's.
+- A move naming several accounts that can't pair (several candidates, none, or refused by the
+  coverage check) opens no transfer and no review item: it shows on Unassigned, as a
+  shared-payee payment does.
+- A Cash ISA row read without Notes and a same-amount real top-up within two minutes of a move
+  on another account of the family would be taken as that move's side. To correct it, roll back
+  that batch and upload its file again from the account's **Upload file** tile (an upload while
+  the old batch stands skips its rows as duplicates).
+- An Invest↔Stocks ISA move is taken to be a TRANSFER on both sides, as every move to and from
+  the Cash ISA is; Trading 212 doesn't document it. If its receiving side were a deposit, the
+  move would pair with nothing until an export upload's empty Notes name the family.
+- Trading 212 doesn't document what TRANSFER covers. If an ISA transfer in from another provider
+  were one, it would name the family wrongly and pair with nothing (or, with one other account of
+  the family, await a record there and go overdue); reject it. Not seen.
+- Adding a family account (or giving one its type) with no history listed from its opening makes
+  matched Invest to Stocks ISA moves come apart, to Unassigned, until that account's file from
+  its opening is uploaded.
+
+## Connecting Binance
+
+Binance is a connector: the `worker` syncs it through Binance's REST API with a key that can
+only read. It never trades, transfers, subscribes or withdraws: the client only sends queries.
+Each Binance wallet with a balance becomes an account in Lararium whose balance is what
+Binance reports, and the records Binance lists (deposits, withdrawals, trades and so on)
+explain how it got there.
+
+What is built so far (phase A):
+
+- **Wallets**: Spot, Funding and Earn. Every other wallet with a balance in Binance's wallet
+  list (Cross Margin, Futures, Trading Bots, an unknown one and so on) is counted from that
+  list, per asset, without records of its own in phase A, so its changes show as
+  reconciliation differences; a wallet Lararium doesn't know is flagged by name and still gets
+  an account, and one whose balance is not zero but which lists no asset is flagged by name.
+  Crypto-loan debt is not read until phase B.
+- **Fiat on Binance** (an asset Binance marks as legal money, such as EUR) is the currency
+  Lararium already has. If Lararium has no currency with that ISO 4217 code and no instrument
+  for the code exists yet, the asset is not counted: the connection is flagged with the code,
+  its balance is left out and its records are kept but not posted. A code that already has an
+  instrument (it counted as crypto before Binance marked it legal money, or through another
+  connection) keeps being counted on it. The other side of a trade in it is not posted either: after the
+  account's earliest report it shows as a reconciliation difference, and before that it is
+  inside that asset's opening adjustment. To count the currency, add it on the Instruments page
+  (kind Fiat, the ISO code as its symbol): later syncs count its balance and the records they
+  fetch. Its balance first shows as a reconciliation difference, because the earlier reports
+  counted it as nothing; the records kept before are posted only when Lararium next replays
+  its records (a new normaliser version) or when Binance changes them. If a crypto instrument
+  for that code already exists when you add the currency, the asset is the currency from then
+  on: at the next report the crypto instrument reads 0 and the currency the amount, two equal
+  and opposite reconciliation differences that stay open, and the earlier postings stay on the
+  crypto instrument until Lararium replays its records.
+- **Records**: deposits, withdrawals, spot trades, convert, asset dividends and flexible Earn
+  (subscriptions, redemptions and rewards).
+
+Spot, flexible Earn, deposits, withdrawals, trades, convert and dividends were checked
+against a real account. Funding and the rest of phase A's response shapes follow Binance's
+documentation and have not been checked against a real account.
+
+### 1. Create a reading-only API key
+
+On Binance, create an API key with only **Enable Reading** ticked. Lararium checks the key's
+permissions at the start of every sync: any other permission that is on, known or unknown,
+makes the sync refuse the key, and a key without **Enable Reading** is refused too. An IP
+restriction is optional. Both key types are accepted: HMAC ("system generated") and Ed25519
+("self-generated"). Note that Binance documents Ed25519 keys for `api.binance.com` only.
+
+### 2. Add the connection
+
+In Accounts → Add account choose **Binance** and enter a display name, the key type, the API
+key and its secret (for an Ed25519 key, the private key in PEM format and, if it has one, its
+passphrase). The key is stored encrypted and is never shown again; **Update key** replaces it.
+A Binance account can be connected once. Binance reports no expiry for a reading-only key, so
+there is no expiry reminder; a rejected key shows as needing a new one and notifies you.
+
+### What the first sync does
+
+The first sync walks every history endpoint back as far as Binance serves it, then asks for
+the trades of every symbol Binance lists, since the trades endpoint needs a symbol. That is
+about 3,750 requests, roughly 15 minutes at Binance's `/api` rate limit; Lararium paces
+itself under the limit. The first sync is resumable: if it is interrupted, the next one
+continues where it stopped. Later syncs run every 4 hours, and **Sync now** always runs.
+They ask from 7 days before the last one, so a deposit that confirms later is picked up.
+
+Binance does not list everything that moved a balance (a P2P purchase made long ago, for
+example). Per asset, the difference between the earliest balance Binance reported and what
+the records add up to is posted once as an **Opening balance adjustment**, dated the day
+before the account's earliest record. It is derived afresh on every sync, so a late record
+from before that balance moves it.
+
+### Reconciliation differences
+
+Every sync compares, for each account and asset, the change between two balance reports with
+the sum of the records between them. If they disagree, the connection lists a **reconciliation
+difference** and sends one notification. The balance stays what Binance reports; the
+difference stays listed until a record explains it, and nothing is corrected automatically.
+Notifications never carry values, addresses or hashes.
+
+### Withdrawals to your own wallet
+
+An on-chain withdrawal to an address Lararium doesn't know goes to Unassigned, and the address
+appears in Suggestions. To make it a transfer, open an account's **Identifiers** on the
+Accounts page and add the wallet's address as a **Chain address**, as in
+[Registering identifiers](#registering-identifiers). Withdrawals to it then show as transfers
+in transit, with the network fee posted separately. Each deposit and withdrawal also stores
+its transaction hash, network and addresses, so wallets can be paired by hash later.
+
+### Prices
+
+Binance holdings are valued in EUR from a daily price for each asset:
+
+- **Binance's daily bars**, converted to EUR through Binance's own EUR market (the asset's EUR
+  pair, or its USDT pair divided by `EURUSDT`). Stablecoins are priced the same way, never
+  assumed to be worth one.
+- **CoinGecko**, optional. Set `LARARIUM_COINGECKO_API_KEY` in `infra/.env` (a Demo-plan key
+  works) and run `make up`. For any asset Binance does not price up to yesterday (one with no
+  market on Binance, or whose pair stopped trading), it fills the days of the last 365 that
+  have no Binance price; it is never used on a day Binance has a price. With the key,
+  CoinGecko's listing of Binance's markets also gives each Binance asset its CoinGecko id,
+  which decides which existing instrument the asset is (the same coin held elsewhere).
+  Without the key an asset Binance cannot price shows as missing a price.
+  CoinGecko's terms require attribution: Price data provided by
+  [CoinGecko](https://www.coingecko.com).
+- **ECB reference rates**, fetched daily through Frankfurter (`api.frankfurter.dev`, no key)
+  on every installation, with or without a Binance connection, so EUR prices can be shown in
+  your reporting currency. They only fill days for which no other source has a rate between
+  those two currencies.
+
+### What phase B adds
+
+Not built yet. When built, these will follow Binance's documentation and will not have been
+checked against a real account:
+
+- Wallet-to-wallet transfers, dust conversion and Cloud Mining, and the travel-rule deposit and
+  withdrawal histories
+- The other Earn products: locked, on-chain yields, BFUSD and RWUSD, ETH and SOL staking, Dual
+  Investment, Discount Buy and Soft Staking
+- Crypto loans, as debt
+- Margin, cross and isolated
+- USD-M and COIN-M futures
+- Options
+- Fiat orders, card payments, P2P, Pay and rebates
+- Portfolio Margin, and the Trading Bots and Copy Trading wallets, for which Binance lists no
+  records
+
+## Connecting a Bitcoin wallet
+
+A Bitcoin wallet is a connector: the `worker` syncs it every 6 hours (and on **Sync now**) from
+an Esplora server, which only answers public chain queries. It only reads: it sends only GET
+requests, only to that one server, and it never holds a key that can spend. One connection is one
+wallet and one account, whose balance is its transactions, checked against the balance the chain
+reports.
+
+On Accounts → Add account, pick **Bitcoin wallet** and enter the wallet in one of three forms:
+
+- **An Electrum master public key**: Electrum's Wallet → Information shows it. Pick the wallet
+  type (single key, multisig, 2FA or old seed) and paste the key or keys.
+- **An output descriptor** from Bitcoin Core, Sparrow or another wallet: one with a `<0;1>` step,
+  or a receiving and a change descriptor. Legacy, nested and native SegWit, Taproot (key path)
+  and multisig descriptors work.
+- **A list of addresses**: Electrum's "imported addresses" wallet, or any address you want
+  watched. Nothing is derived; the list is the wallet.
+
+Before saving, the form shows the first receiving address it derived: compare it with Electrum's
+Addresses tab, and a wrong wallet type shows up as a different address. Lararium refuses private
+material (an extended private key, a WIF key, a seed phrase) and keys of other networks, never
+stores or echoes it, and encrypts the key or descriptor you give at rest, because a public key
+reveals every address of the wallet. Never enter a seed phrase anywhere.
+
+Gap limits (how many unused addresses in a row Lararium scans past) default to 20 and 10 for an
+Electrum key and 20 and 20 for a descriptor; change them on the connection card under Advanced.
+
+Notes:
+
+- **Server.** Chain data comes from the Esplora server in `LARARIUM_ESPLORA_URL` (in `infra/.env`;
+  the default is `https://mempool.space/api`). A self-hosted Esplora server keeps your addresses
+  from a public one. The client sends at most one request a second.
+- **Confirmed only.** A transaction is posted once it has a confirmation; an unconfirmed one is
+  shown on the connection card. One that leaves the chain is voided again.
+- **Prices.** BTC is valued from Binance's public daily bars, the same price as BTC held at
+  Binance, with no key needed. Before January 2020 there is no price and the days show as missing
+  a price.
+- **Transfers.** Each address of the wallet is registered to its account, so a Binance withdrawal
+  to it is a transfer in transit, paired with the wallet's receipt by transaction hash; the
+  network fee stays a separate fee transaction.
+- **Checks.** A difference between the posted balance and the chain's is a warning on the
+  connection, never corrected automatically.
 
 ## Webhooks through Cloudflare Tunnel
 
@@ -749,10 +1160,17 @@ Messages never contain credentials.
 For accounts no connector syncs, upload the statement files your bank exports. Nothing reaches
 the ledger until you have reviewed it.
 
-1. **Upload.** On Imports, choose the account, a profile (how to read this bank's file; see
-   below) and the file, and optionally a currency for files that don't state one. Files are at
-   most 5 MiB and 20,000 rows. The file is kept as a document (in the `documents` volume) and
-   never deleted.
+1. **Upload.** For a bank in the catalog (below), go to Accounts → Add account and pick the
+   bank: upload the file, and Lararium recognises which of the bank's formats it is and makes
+   or reuses the profile for it. For any other file, use Data → Statement files and choose a
+   profile (how to read this bank's file; see below). Either way, choose the account (or name
+   a new one) and optionally a currency for files that don't state one. Files are at most
+   5 MiB and 20,000 rows. The file is kept as a document (in the `documents` volume) and never
+   deleted. An account added before account types existed can be given its type with
+   `PATCH /api/v1/finance/accounts/{id}` and the body `{"type_key": "<key>"}`; the statement
+   keys are `hsbc_uk`, `lloyds`, `boc_uk`, `revolut.current`, `revolut.savings`, `tembo`,
+   `lemfi` and `trading212.cash_isa`. The account must be a manual transactions account whose
+   shape matches the type; once typed, its card on Accounts shows **Upload file**.
 2. **Review.** The batch page lists every row as **new**, **duplicate** (already in the
    ledger), **skipped** (a zero amount, or left out by the profile's `include_only`; the reason
    is shown) or **error** (couldn't be read, or breaks the running balance). Any error blocks
@@ -801,9 +1219,26 @@ matching: a row that is the other side of a transfer from a connected account re
 transfer's placeholder instead of counting twice, and the Transfers page treats it like any
 other record. A row naming the other account is matched through the registry. A row naming no
 account, and not of a card type, is taken by amount and date unless the transfer's window starts
-before the first day the account's imports list in full (an export without a stated period may
-cut its first and last day short): before it, the real row may be inside the account's opening,
-never to be imported, and an unrelated payment of the same amount must not stand in for it.
+before the first day the account's imports list in full (an export may cut its last day
+short, and one whose rows carry a `started_at`, as Revolut's CSV does, or an OFX file whose
+`DTSTART` gives a time of day other than midnight, its first day too):
+before it, the real row may be inside the account's opening, never to be imported, and an
+unrelated payment of the same amount must not stand in for it. An account's opening date (asked
+for when an upload creates the account) lets matching count the days before its first upload as
+empty: an upload listing in full from on or before that date lists all time before it too. When
+the record naming the account
+is a payment, its window starts the day before it, since a statement giving only dates can date
+a payment after the money left. A row whose file gives its time to the second, received no
+earlier than two minutes before a payment that is a connected account's record, is checked
+from the payment's own day instead, in the time zone the row's file is read in (its profile's,
+UTC for a Trading 212 Cash ISA; else yours), which the row is booked in: a receipt does not come
+before its payment. (An OFX row is booked on the date its own time is written in, which may not be
+that zone; this check can then still start a day late after a payment made just after midnight in
+summer.) An imported payment never counts, even one timed to the second: its time may be when
+the bank posted it (as an OFX file's is), after the money left. The window itself, and so the
+candidates, stay as they are. A row the check refuses is still a candidate, just not one taken
+by itself: its transfer needs attention (*Not listed in full*, or *Several candidates* when there
+are others), and so does any other whose candidate it is too.
 After the last day imported a row is taken: should it not be the real one, the next statement
 brings the real row, and the transfer goes to Needs attention with both as candidates. On a
 Transactions account, a transfer whose window lies wholly on
@@ -893,16 +1328,28 @@ by amount and date (below).
   (GBP)`; otherwise the one picked at upload, or a mapped `currency` column) and
   `interest_descriptions` (the descriptions of rows that pay interest, for a bank that prints
   no type codes, such as LemFi's `Savings Interest Payout`: like a card payment, such a row
-  is never taken as the other side of a transfer by amount and date). A line that repeats
-  the header is not a row.
+  is never taken as the other side of a transfer by amount and date), and
+  `period_from_filename` (a regular expression searched in the uploaded file's name, with named
+  groups `start` and `end`, each a `YYYY-MM-DD` date, for a bank that names its export by its
+  period, such as Trading 212's Cash ISA: a match is the file's period, every day of it listed in
+  full but the last; a name that gives none, or a range a row falls outside, leaves the upload
+  as read, with a warning), and `family_notes` (`{"column": "Notes", "types": ["Deposit",
+  "Withdrawal"], "within": [...], "outside": [...]}`, which needs `columns.type`: for a
+  provider whose notes say whether a row moved money between your own accounts of one family,
+  as Trading 212's do. For a row of one of the `types`, a cell matching a `within` pattern in
+  full, such as the empty pattern for an empty cell, is a move within the account's family, one
+  matching an `outside` pattern is a movement outside it, and any other cell is a row error that
+  names the column, never the value; the account must be of a type with a family). A line that
+  repeats the header is not a row.
 - **`columns`** names the file's columns: `date`, `description` (a list; several are joined
   with a space), then either `amount` or both `inflow` and `outflow`, and optionally `balance`,
   `currency`, `external_id`, `fee` (charged on top of the amount), `type`, `value_date`,
   `payee`, `memo`, `check_number`, `counterparty_name`, `counterparty_sort_code`,
   `counterparty_account_number`, `reference` (the payment reference), `started_at` (when the
   payment was started, in `date_format`, which must then have a time; `date` is when it
-  completed), and the statement's own `account_sort_code`, `account_number` and `account_type`
-  (its product, e.g. Revolut's `Product`; every row must give the same).
+  completed; an export read with it lists its first day only in part, since its rows may be
+  picked by when they started), and the statement's own `account_sort_code`, `account_number`
+  and `account_type` (its product, e.g. Revolut's `Product`; every row must give the same).
 - **`extract`** reads typed fields out of a column that holds several:
   `[{"column": "Details", "patterns": ["<regex>", ...]}]`. The first pattern that matches a
   non-empty cell in full fills the fields its named groups name (`payee`, `memo`,
@@ -944,6 +1391,13 @@ the new file is right, roll the earlier import back first.
 Example Bank files (`example-bank.csv`, `.ofx`, `.qif`) and the profiles for the first two
 (`example-bank-csv.json`, `example-bank-ofx.json`). Paste a profile's JSON into a new profile,
 pick GBP at upload, and import into a manual `transactions` account to try the flow.
+
+### Known limits
+
+- A profile is read as it is when the file is staged. If you pick a profile for an upload
+  and the profile is edited in another tab before you press Upload, the file is read with the
+  edited profile. The batch page shows every row's amount before anything is committed, so a
+  file read with the wrong signs is caught there: discard it and upload again.
 
 ### Verifying against your real statements
 

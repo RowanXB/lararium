@@ -1,4 +1,4 @@
-"""The finance account of a Trading 212 connection (design §5.5), and its sibling (§5.12).
+"""The finance account of a Trading 212 connection (design §5.5), and the family its TRANSFERs name.
 
 One account per connection (one key pair is one account), created on first sight: `asset`,
 `broker`, balance mode `transactions`, named `Trading 212 Invest ···<last 4 of id>` or
@@ -6,15 +6,15 @@ One account per connection (one key pair is one account), created on first sight
 and registered under its Trading 212 account id (`trading212_account`). The account map in
 the connection's config remembers it.
 
-A TRANSFER names no other account. When the owner has exactly two Trading 212 connections,
-one Invest and one ISA, the other is the only account it can be with: it is the sibling, and
-a TRANSFER names its registry row, so the pair is mutually identified.
+A TRANSFER names the family, the identifier `account_family:trading212` (FAMILY), not an
+account: pairing resolves it to the owner's other accounts of the family (account family
+identifier design §5.5), so membership is no business of the connector. A DEPOSIT or
+WITHDRAW names nobody.
 """
 
 from collections.abc import Mapping
 from uuid import UUID
 
-from lararium.core.connections import list_connections
 from lararium.core.entities import get_or_create_organization
 from lararium.core.json_types import JSONValue
 from lararium.modules.finance.accounts import (
@@ -23,8 +23,9 @@ from lararium.modules.finance.accounts import (
     create_account,
     get_account,
     set_source_details,
+    set_type_key,
 )
-from lararium.modules.finance.errors import AccountNotFoundError, FinanceValidationError
+from lararium.modules.finance.errors import AccountNotFoundError
 from lararium.modules.finance.identifiers import (
     ensure_identifier,
     get_or_create_identifier,
@@ -34,12 +35,15 @@ from lararium.modules.finance.trading212.state import Record, Run, Trading212Dat
 
 ACCOUNT_MAP_KEY = "account_map"
 INSTITUTION = "Trading 212"
-CONNECTOR = "trading212"
+# The family (account_types) of the accounts a TRANSFER can be with, as its identifier's value.
+FAMILY = "trading212"
 # The connection's account kind: the account's name and tax wrapper.
 KINDS: Mapping[str, tuple[str, TaxWrapper]] = {
     "invest": ("Trading 212 Invest", "gia"),
     "isa": ("Trading 212 ISA", "isa"),
 }
+# The account type (finance/account_types.py) of each account kind.
+TYPE_KEYS: Mapping[str, str] = {"invest": "trading212.invest", "isa": "trading212.stocks_isa"}
 
 
 def mapped_id(config: Mapping[str, JSONValue]) -> str | None:
@@ -89,11 +93,13 @@ async def account(run: Run, summary: Record | None) -> None:
             institution_entity_id=institution,
             tax_wrapper=wrapper,
             source_connection_id=run.connection_id,
+            type_key=TYPE_KEYS[kind],
         )
         account_id = created.id
         run.account_map[trading212_id] = str(account_id)
     run.account_id = account_id
     changed = await set_source_details(run.command, account_id, SourceDetails(tax_wrapper=wrapper))
+    changed |= await set_type_key(run.command, account_id, TYPE_KEYS[kind])
     # The row exists before ensure_identifier runs, so it takes no lock in this transaction.
     await run.shared(
         ("identifier", "trading212_account", trading212_id),
@@ -108,25 +114,9 @@ async def account(run: Run, summary: Record | None) -> None:
         run.report.accounts_unchanged += 1
 
 
-async def sibling(run: Run) -> UUID | None:
-    """The registry row of the sibling account, when there is exactly one (module doc) and
-    its connection has found its account id; else None."""
-    if run.sibling is not None:
-        return run.sibling
-    connections = [c for c in await list_connections(run.session) if c.connector == CONNECTOR]
-    kinds = sorted(str(c.config.get("account_kind")) for c in connections)
-    if kinds != ["invest", "isa"]:
-        return None
-    [other] = [c for c in connections if c.id != run.connection_id]
-    trading212_id = mapped_id(other.config)
-    if trading212_id is None:
-        return None
-    try:
-        normalized = normalize_identifier("trading212_account", trading212_id)
-    except FinanceValidationError:
-        return None
-    run.sibling = await run.shared(
-        ("identifier", "trading212_account", normalized),
-        lambda cmd: get_or_create_identifier(cmd, "trading212_account", normalized),
+async def family_identifier(run: Run) -> UUID:
+    """The registry row of the Trading 212 family, created on first use (module doc)."""
+    return await run.shared(
+        ("identifier", "account_family", FAMILY),
+        lambda cmd: get_or_create_identifier(cmd, "account_family", FAMILY),
     )
-    return run.sibling

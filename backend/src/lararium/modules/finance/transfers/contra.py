@@ -37,6 +37,7 @@ from sqlalchemy import (
     text,
     true,
     type_coerce,
+    union,
 )
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -44,8 +45,9 @@ from sqlalchemy.orm import aliased
 from sqlalchemy.types import TypeEngine
 
 from lararium.modules.finance import models
+from lararium.modules.finance.account_types import families, family_keys, keys_funded_by
 from lararium.modules.finance.errors import TransactionNotFoundError
-from lararium.modules.finance.identifiers import identifier_account
+from lararium.modules.finance.identifiers import named_accounts
 from lararium.modules.finance.system_accounts import SystemAccountKey, system_account_ids
 
 # Derived transactions (placeholders, settlements) are never legs themselves.
@@ -133,6 +135,38 @@ def names_source(t: type[models.Transaction], source: SourceRef) -> ColumnElemen
     return false()
 
 
+def cancelled_pairs() -> Subquery:
+    """Every cancelled pair (cancelling, cancelled): a transaction with
+    cancels_transaction_id and the one it names, neither void. Both post their contra on In
+    transit, which the pair leaves level (cancelled-withdrawal design §4.4)."""
+    c = aliased(models.Transaction, name="cancelling_transaction")
+    d = aliased(models.Transaction, name="cancelled_transaction")
+    # The cancelled one's status looked up by its primary key, not joined: with wrong
+    # estimates (statistics taken while a bulk insert was uncommitted) the planner joined
+    # the two sides by scanning every transaction for each, which took 40 s on 10,000.
+    cancelled_status = select(d.status).where(d.id == c.cancels_transaction_id).scalar_subquery()
+    return (
+        select(c.id.label("cancelling"), c.cancels_transaction_id.label("cancelled"))
+        .where(
+            c.cancels_transaction_id.is_not(None),
+            c.status != "void",
+            cancelled_status != "void",
+        )
+        .subquery("cancelled_pairs")
+    )
+
+
+def in_cancelled_pair(transaction_id: SQLColumnExpression[UUID] | UUID) -> ColumnElement[bool]:
+    """Whether the transaction is one of a cancelled pair (cancelled_pairs): it cancels
+    another, or another cancels it, and neither of the two is void."""
+    pairs = cancelled_pairs()
+    # Against the pairs' ids gathered once (a handful), not looked up per transaction: a
+    # lookup per row of a large statement turns slow when the planner's estimates are
+    # wrong (statistics taken while a bulk insert was uncommitted).
+    ids = union(select(pairs.c.cancelling), select(pairs.c.cancelled))
+    return type_coerce(transaction_id, Uuid()).in_(ids)
+
+
 # A transfer's leg is exactly two postings, its own posting and its contra: one with others
 # besides (a fee, say) is no leg, so its contra stays on Unassigned. eligible_records and
 # transfer_contra both read this.
@@ -141,8 +175,10 @@ LEG_POSTINGS = 2
 
 def eligible_records(system: Mapping[SystemAccountKey, UUID], name: str = "eligible") -> Subquery:
     """Every transaction that can be a transfer's leg (an own record), with its own posting
-    and its contra: not void, not derived, and exactly two postings, one on Unassigned or
-    In transit and the other on an account that is not a system account.
+    and its contra: not void, not derived, not one its source says was no transfer
+    (`never_transfer`), not one of a cancelled pair (in_cancelled_pair), and exactly two
+    postings, one on Unassigned or In transit and the other on an account that is not a
+    system account.
 
     Columns: transaction_id, occurred_at, booking_date, account_id, instrument_id, quantity,
     contra_account_id, counterparty_identifier_id, holder (the own account the record names:
@@ -155,8 +191,26 @@ def eligible_records(system: Mapping[SystemAccountKey, UUID], name: str = "eligi
     bank account, or its import rows print part of one; a card merchant is none), holders
     (the own accounts the card merchant it names pays into, NULL for any other record: such
     evidence never identifies it, so holder stays NULL and it pairs only with a record that
-    is there, pairs.card_tier),
-    bank_transfer, source_kind, source_ref.
+    is there, pairs.card_tier), payee_holders (the own accounts holding the bank account it
+    names, when several share it, account type catalog design §8.1; NULL for any other
+    record: it is identified to that set, not to one account, so holder stays NULL and it
+    pairs, pairs.registry_tier, with a record on one of them that may be a transfer; for a
+    record naming an account family it is the family's other accounts when there are two or
+    more), family (it names an account family: with exactly one other account of the family
+    holder is that account, with none holder is NULL and the set is empty; account family
+    identifier design §5.2, whose Python twin is identifiers.named_accounts),
+    outside_family (its source says the money went outside its account's family, so it is
+    never a family move's counterpart: account family identifier design §5.9),
+    bank_transfer, funded_by_transfer (its account's type lists bank transfer among the ways
+    it is funded, account_types.keys_funded_by: read here, at pairing time, so the stored
+    bank_transfer stays as the source gave it), timed (its occurred_at is a real instant: a
+    connector's record, or one whose statement import row gives its time to the second;
+    only the coverage gate reads it, of a receipt: a payment counts as timed only as a
+    connector's record, pairs._gate_day), occurred_tz (the time zone its time was read in,
+    which the gate reads a timed receipt's booking day in), source_kind, source_ref; chain,
+    tx_hash, chain_address (the on-chain movement it is, Bitcoin wallet design §5.8) and
+    address_holder (the own account the `chain_address` identifier of that address is
+    registered to, else NULL: pairs.hash_tier takes no pair the registry disagrees with).
     """
     t, i = models.Transaction, models.AccountIdentifier
     p = aliased(models.Posting, name="leg_posting")
@@ -311,14 +365,51 @@ def eligible_records(system: Mapping[SystemAccountKey, UUID], name: str = "eligi
     # The record's own account, looked up per record too, not joined, for the same reason.
     a = aliased(models.Account, name="own_account")
     own_account = (
-        select(a.source_kind, a.parent_account_id).where(a.id == legs.c.account_id).lateral("own")
+        select(a.source_kind, a.parent_account_id, a.type_key)
+        .where(a.id == legs.c.account_id)
+        .lateral("own")
     )
+    # Its account's type is funded by bank transfer (False for an account of no type).
+    funding_keys = literal(sorted(keys_funded_by("bank_transfer")), ARRAY(String()))
+    funded_by_transfer = func.coalesce(own_account.c.type_key == any_(funding_keys), false())
     names_nothing = and_(
         t.counterparty_identifier_id.is_(None),
         number_count == 0,
         ~func.coalesce(evidence.c.partial, false()),
     )
+    # An account family the record names (identifiers.named_accounts is the Python twin of
+    # this rule): its other accounts, those whose type is one of the family's, apart from
+    # the record's own, whatever their status. Looked up per record, as the laterals above
+    # are, not joined: the identifier row by its primary key, then the accounts by type.
+    # The family's keys are a literal per family, as funding_keys is.
+    f = aliased(models.AccountIdentifier, name="family_identifier")
+    named_family = (
+        select(f.value)
+        .where(f.id == t.counterparty_identifier_id, f.kind == "account_family")
+        .lateral("named_family")
+    )
+    family_key_lists = case(
+        *(
+            (named_family.c.value == name_, literal(sorted(family_keys(name_)), ARRAY(String())))
+            for name_ in sorted(families())
+        ),
+        else_=None,
+    )
+    fa = aliased(models.Account, name="family_account")
+    family_accounts = (
+        select(type_coerce(func.array_agg(fa.id), ARRAY(Uuid())).label("ids"))
+        .where(
+            # Only for a record naming a family: the planner then skips the scan for every
+            # other record (a one-time filter on the outer row), which is nearly all.
+            named_family.c.value.is_not(None),
+            fa.type_key == any_(family_key_lists),
+            fa.id != legs.c.account_id,
+        )
+        .lateral("family_accounts")
+    )
+    family_count = func.coalesce(func.cardinality(family_accounts.c.ids), 0)
     holder = case(
+        (named_family.c.value.is_not(None), case((family_count == 1, family_accounts.c.ids[1]))),
         (
             t.counterparty_identifier_id.is_not(None),
             select(i.account_id).where(i.id == t.counterparty_identifier_id).scalar_subquery(),
@@ -367,7 +458,38 @@ def eligible_records(system: Mapping[SystemAccountKey, UUID], name: str = "eligi
         .group_by(m.id)
         .subquery("card_merchants")
     )
+    # The payee bank accounts several own accounts hold, each with its holders: as few.
+    ph = aliased(models.AccountIdentifierHolder, name="payee_holder")
+    payees = (
+        select(
+            ph.identifier_id,
+            type_coerce(func.array_agg(ph.account_id), ARRAY(Uuid())).label("holders"),
+        )
+        .where(ph.kind == "uk_bank_account")
+        .group_by(ph.identifier_id)
+        .subquery("payees")
+    )
+    # Looked up only for an on-chain movement at an address, by the registry's (kind, value).
+    ci = aliased(models.AccountIdentifier, name="chain_identifier")
+    address_holder = case(
+        (
+            t.chain_address.is_not(None),
+            select(ci.account_id)
+            .where(ci.kind == "chain_address", ci.value == t.chain_address)
+            .scalar_subquery(),
+        ),
+        else_=None,
+    )
     source_kind, source_ref_ = source_columns(t)
+    timed_row = aliased(models.ImportRow, name="timed_row")
+    timed = or_(
+        source_kind == "connection",
+        exists().where(
+            timed_row.transaction_id == t.id,
+            timed_row.kind == "statement",
+            timed_row.time_unit == "second",
+        ),
+    )
     return (
         select(
             t.id.label("transaction_id"),
@@ -389,16 +511,36 @@ def eligible_records(system: Mapping[SystemAccountKey, UUID], name: str = "eligi
                 func.coalesce(evidence.c.partial, false()),
             ).label("names_account"),
             merchants.c.holders,
+            case((family_count >= 2, family_accounts.c.ids), else_=payees.c.holders).label(
+                "payee_holders"
+            ),
+            named_family.c.value.is_not(None).label("family"),
+            t.outside_family,
             t.bank_transfer,
+            funded_by_transfer.label("funded_by_transfer"),
+            timed.label("timed"),
+            t.occurred_tz,
             source_kind.label("source_kind"),
             source_ref_.label("source_ref"),
+            t.chain,
+            t.tx_hash,
+            t.chain_address,
+            address_holder.label("address_holder"),
         )
         .select_from(t)
         .join(legs, true())
         .join(evidence, true())
         .join(own_account, true())
+        .outerjoin(named_family, true())
+        .join(family_accounts, true())
         .outerjoin(merchants, merchants.c.identifier_id == t.counterparty_identifier_id)
-        .where(t.status != "void", t.origin.not_in(DERIVED_ORIGINS))
+        .outerjoin(payees, payees.c.identifier_id == t.counterparty_identifier_id)
+        .where(
+            t.status != "void",
+            t.origin.not_in(DERIVED_ORIGINS),
+            ~t.never_transfer,
+            ~in_cancelled_pair(t.id),
+        )
         .subquery(name)
     )
 
@@ -422,7 +564,13 @@ _OWN_RECORDS = Table(
     Column("weak_holder", Uuid),
     Column("names_account", Boolean, nullable=False),
     Column("holders", ARRAY(Uuid)),
+    Column("payee_holders", ARRAY(Uuid)),
+    Column("family", Boolean, nullable=False),
+    Column("outside_family", Boolean, nullable=False),
     Column("bank_transfer", Boolean, nullable=False),
+    Column("funded_by_transfer", Boolean, nullable=False),
+    Column("timed", Boolean, nullable=False),
+    Column("occurred_tz", String),
     Column("source_kind", String, nullable=False),
     Column("source_ref", String, nullable=False),
     prefixes=["TEMPORARY"],
@@ -652,23 +800,30 @@ async def transfer_contra(
     own_account_id: UUID,
     counterparty_identifier_id: UUID | None,
     other_postings: int,
+    never_transfer: bool = False,
 ) -> UUID:
     """The system account a record's contra belongs on: In transit for a transfer between
     own accounts, Unassigned otherwise (design §5.6).
 
-    In order: the owner's reject decision for `source` wins (Unassigned); a transaction
+    In order: a transaction its source says was no transfer (`never_transfer`) is
+    Unassigned, whatever was decided about it; the owner's reject decision for `source` wins
+    (Unassigned); a transaction
     with `other_postings` (postings besides its own and the contra, a fee say) can't be a
     leg (LEG_POSTINGS), so Unassigned; a leg of a transfer that is not rejected stays In
     transit; a counterparty bank account registered to another own account makes it In
     transit. A card merchant (registered with holders, not to one account) never does: its
     record stays on Unassigned until it is paired (eToro design §5.12, as amended in Task
-    15). `source` is None for a transaction not yet posted, which has neither. Both
-    system accounts must exist already (get_or_create_system_account).
+    15). Nor does a bank account held by several own accounts (account type catalog design
+    §8.1), registered to none of them: its record stays on Unassigned until it is paired
+    too. `source` is None for a transaction not yet posted, which has neither. Both system
+    accounts must exist already (get_or_create_system_account).
     """
     system = await system_account_ids(session)
     missing = [key for key in ("unassigned", "in_transit") if key not in system]
     if missing:
         raise LookupError(f"the system accounts {', '.join(missing)} have not been created yet")
+    if never_transfer:  # the source says it was no transfer: no decision applies
+        return system["unassigned"]
     if source is not None and await is_rejected(session, source):
         return system["unassigned"]
     if 2 + other_postings != LEG_POSTINGS:  # its own posting and the contra, and the others
@@ -678,7 +833,7 @@ async def transfer_contra(
         if transaction_id is not None and await is_active_leg(session, transaction_id):
             return system["in_transit"]
     if counterparty_identifier_id is not None:
-        holder = await identifier_account(session, counterparty_identifier_id)
+        holder, _ = await named_accounts(session, counterparty_identifier_id, own_account_id)
         if holder is not None and holder != own_account_id:
             return system["in_transit"]
     return system["unassigned"]

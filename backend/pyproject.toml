@@ -19,6 +19,7 @@ dependencies = [
     "psycopg-pool>=3.3.3",
     "pdfplumber>=0.11.10",
     "python-multipart>=0.0.33",
+    "embit>=0.8",
 ]
 
 [dependency-groups]
@@ -45,7 +46,9 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "session"
 asyncio_default_test_loop_scope = "session"
 testpaths = ["tests"]
-addopts = ["--import-mode=importlib"]
+# A slow check runs only when asked for (`pytest -m slow <file>`), never in CI.
+addopts = ["--import-mode=importlib", "-m", "not slow"]
+markers = ["slow: a timing check, skipped unless -m slow is given"]
 
 [tool.ruff]
 line-length = 100

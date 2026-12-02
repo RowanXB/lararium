@@ -50,6 +50,10 @@ export type AccountCreate = {
      * Tax Wrapper
      */
     tax_wrapper?: 'none' | 'isa' | 'sipp' | 'lisa' | 'gia';
+    /**
+     * Type Key
+     */
+    type_key?: string | null;
 };
 
 /**
@@ -64,6 +68,10 @@ export type AccountOut = {
      * Closed On
      */
     closed_on: string | null;
+    /**
+     * Excluded From Reports
+     */
+    excluded_from_reports: boolean;
     /**
      * Id
      */
@@ -116,16 +124,129 @@ export type AccountOut = {
      * Tax Wrapper
      */
     tax_wrapper: 'none' | 'isa' | 'sipp' | 'lisa' | 'gia';
+    /**
+     * Type Key
+     */
+    type_key: string | null;
 };
 
 /**
  * AccountRename
+ *
+ * Rename the account, set its type (one with no API), or both; type_key null clears it.
  */
 export type AccountRename = {
     /**
      * Name
      */
+    name?: string | null;
+    /**
+     * Type Key
+     */
+    type_key?: string | null;
+};
+
+/**
+ * AccountReportingUpdate
+ */
+export type AccountReportingUpdate = {
+    /**
+     * Excluded
+     */
+    excluded: boolean;
+};
+
+/**
+ * AccountShapeOut
+ */
+export type AccountShapeOut = {
+    /**
+     * Balance Mode
+     */
+    balance_mode: 'transactions' | 'snapshots' | 'hybrid';
+    /**
+     * Ledger Type
+     */
+    ledger_type: 'asset' | 'liability' | 'income' | 'expense' | 'equity' | null;
+    /**
+     * Subtype
+     */
+    subtype: 'bank' | 'savings_pot' | 'broker' | 'exchange' | 'wallet' | 'in_transit' | 'manual_asset' | 'other';
+    /**
+     * Tax Wrapper
+     */
+    tax_wrapper: 'none' | 'isa' | 'sipp' | 'lisa' | 'gia';
+};
+
+/**
+ * AccountTypeApiOut
+ */
+export type AccountTypeApiOut = {
+    /**
+     * Config
+     */
+    config: {
+        [key: string]: JsonValue;
+    };
+    /**
+     * Connector
+     */
+    connector: string;
+};
+
+/**
+ * AccountTypeFileOut
+ */
+export type AccountTypeFileOut = {
+    config: ProfileConfig | null;
+    /**
+     * Format
+     */
+    format: string;
+    /**
+     * Label
+     */
+    label: string;
+    /**
+     * Recommended
+     */
+    recommended: boolean;
+};
+
+/**
+ * AccountTypeOut
+ */
+export type AccountTypeOut = {
+    api: AccountTypeApiOut | null;
+    /**
+     * Family
+     */
+    family: string | null;
+    /**
+     * Files
+     */
+    files: Array<AccountTypeFileOut>;
+    /**
+     * Funding
+     */
+    funding: Array<string>;
+    /**
+     * Institution
+     */
+    institution: string;
+    /**
+     * Key
+     */
+    key: string;
+    /**
+     * Label
+     */
+    label: string;
+    /**
+     * Name
+     */
     name: string;
+    shape: AccountShapeOut | null;
 };
 
 /**
@@ -160,6 +281,256 @@ export type BalanceModeUpdate = {
      * Balance Mode
      */
     balance_mode: 'transactions' | 'snapshots' | 'hybrid';
+};
+
+/**
+ * BinanceConnectionCreate
+ */
+export type BinanceConnectionCreate = {
+    /**
+     * Api Secret
+     */
+    api_secret?: null;
+    /**
+     * Display Name
+     */
+    display_name: string;
+    /**
+     * Key Type
+     */
+    key_type: 'hmac' | 'ed25519';
+    /**
+     * Private Key
+     */
+    private_key?: null;
+    /**
+     * Private Key Passphrase
+     */
+    private_key_passphrase?: null;
+};
+
+/**
+ * BinanceConnectionState
+ */
+export type BinanceConnectionState = {
+    /**
+     * Differences
+     */
+    differences: Array<BinanceDifferenceOut>;
+    /**
+     * First Sync Done
+     */
+    first_sync_done: boolean;
+    /**
+     * Flags
+     */
+    flags: Array<string>;
+    /**
+     * Wallets
+     */
+    wallets: Array<string>;
+};
+
+/**
+ * BinanceConnectionUpdate
+ */
+export type BinanceConnectionUpdate = {
+    /**
+     * Api Secret
+     */
+    api_secret?: null;
+    /**
+     * Key Type
+     */
+    key_type: 'hmac' | 'ed25519';
+    /**
+     * Private Key
+     */
+    private_key?: null;
+    /**
+     * Private Key Passphrase
+     */
+    private_key_passphrase?: null;
+};
+
+/**
+ * BinanceDifferenceOut
+ *
+ * A reconciliation difference that still holds: where and when, never an amount.
+ */
+export type BinanceDifferenceOut = {
+    /**
+     * Account Id
+     */
+    account_id: string;
+    /**
+     * From At
+     */
+    from_at: string;
+    /**
+     * Symbol
+     */
+    symbol: string;
+    /**
+     * To At
+     */
+    to_at: string;
+};
+
+/**
+ * BitcoinBranchesOut
+ */
+export type BitcoinBranchesOut = {
+    /**
+     * Change
+     */
+    change: number;
+    /**
+     * Receiving
+     */
+    receiving: number;
+};
+
+/**
+ * BitcoinGapsUpdate
+ */
+export type BitcoinGapsUpdate = {
+    /**
+     * Gaps
+     */
+    gaps: {
+        [key: string]: {
+            [key: string]: unknown;
+        };
+    };
+};
+
+/**
+ * BitcoinPreviewIn
+ *
+ * A wallet in one of its three forms (design 5.1). The keys, descriptors and addresses
+ * are secret: a master public key reveals every address the wallet will ever use. Checked in
+ * the route (keys.py), whose messages never repeat the input.
+ */
+export type BitcoinPreviewIn = {
+    /**
+     * Addresses
+     */
+    addresses?: Array<unknown>;
+    /**
+     * Descriptors
+     */
+    descriptors?: Array<unknown>;
+    /**
+     * Electrum Type
+     */
+    electrum_type?: 'single' | 'multisig' | '2fa' | 'old' | null;
+    /**
+     * Form
+     */
+    form: 'electrum' | 'descriptor' | 'addresses';
+    /**
+     * Keys
+     */
+    keys?: Array<unknown>;
+    /**
+     * Threshold
+     */
+    threshold?: number | null;
+};
+
+/**
+ * BitcoinPreviewOut
+ */
+export type BitcoinPreviewOut = {
+    /**
+     * First Receiving Address
+     */
+    first_receiving_address: string;
+    /**
+     * Script Type
+     */
+    script_type: string;
+};
+
+/**
+ * BitcoinStateOut
+ *
+ * What the connection card shows; never a key, a descriptor or an address.
+ */
+export type BitcoinStateOut = {
+    /**
+     * Electrum Type
+     */
+    electrum_type: 'single' | 'multisig' | '2fa' | 'old' | null;
+    /**
+     * Form
+     */
+    form: 'electrum' | 'descriptor' | 'addresses';
+    /**
+     * Gaps
+     */
+    gaps: {
+        [key: string]: {
+            [key: string]: number;
+        };
+    };
+    /**
+     * Last Check
+     */
+    last_check: string | null;
+    scanned: BitcoinBranchesOut;
+    /**
+     * Server
+     */
+    server: string;
+    /**
+     * Unconfirmed
+     */
+    unconfirmed: number;
+    used: BitcoinBranchesOut;
+};
+
+/**
+ * BitcoinWalletCreate
+ */
+export type BitcoinWalletCreate = {
+    /**
+     * Addresses
+     */
+    addresses?: Array<unknown>;
+    /**
+     * Descriptors
+     */
+    descriptors?: Array<unknown>;
+    /**
+     * Display Name
+     */
+    display_name: string;
+    /**
+     * Electrum Type
+     */
+    electrum_type?: 'single' | 'multisig' | '2fa' | 'old' | null;
+    /**
+     * Form
+     */
+    form: 'electrum' | 'descriptor' | 'addresses';
+    /**
+     * Gaps
+     */
+    gaps?: {
+        [key: string]: {
+            [key: string]: unknown;
+        };
+    } | null;
+    /**
+     * Keys
+     */
+    keys?: Array<unknown>;
+    /**
+     * Threshold
+     */
+    threshold?: number | null;
 };
 
 /**
@@ -322,9 +693,146 @@ export type CardMerchantSuggestionOut = {
 export type CardTypes = Array<string>;
 
 /**
+ * CashFlowCategoryOut
+ */
+export type CashFlowCategoryOut = {
+    /**
+     * Category
+     */
+    category: string | null;
+    /**
+     * Income
+     */
+    income: string;
+    /**
+     * Spending
+     */
+    spending: string;
+};
+
+/**
+ * CashFlowHiddenAccountOut
+ *
+ * Money moved between an account left out of reports and those still in them.
+ */
+export type CashFlowHiddenAccountOut = {
+    /**
+     * Account Id
+     */
+    account_id: string;
+    /**
+     * Moved In
+     */
+    moved_in: string;
+    /**
+     * Moved Out
+     */
+    moved_out: string;
+    /**
+     * Name
+     */
+    name: string;
+};
+
+/**
+ * CashFlowOut
+ *
+ * Income and spending in the report currency; spending is positive.
+ */
+export type CashFlowOut = {
+    /**
+     * Bucket
+     */
+    bucket: 'day' | 'week' | 'month';
+    /**
+     * Categories
+     */
+    categories: Array<CashFlowCategoryOut>;
+    /**
+     * Currency
+     */
+    currency: string;
+    /**
+     * End
+     */
+    end: string;
+    /**
+     * Hidden Accounts
+     */
+    hidden_accounts: Array<CashFlowHiddenAccountOut>;
+    /**
+     * Income
+     */
+    income: string;
+    /**
+     * Missing Count
+     */
+    missing_count: number;
+    /**
+     * Net
+     */
+    net: string;
+    /**
+     * Payees
+     */
+    payees: Array<CashFlowPayeeOut>;
+    /**
+     * Periods
+     */
+    periods: Array<CashFlowPeriodOut>;
+    reconciliation: ReconciliationOut;
+    /**
+     * Spending
+     */
+    spending: string;
+    /**
+     * Start
+     */
+    start: string;
+};
+
+/**
+ * CashFlowPayeeOut
+ */
+export type CashFlowPayeeOut = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Spending
+     */
+    spending: string;
+};
+
+/**
+ * CashFlowPeriodOut
+ */
+export type CashFlowPeriodOut = {
+    /**
+     * Income
+     */
+    income: string;
+    /**
+     * Spending
+     */
+    spending: string;
+    /**
+     * Start
+     */
+    start: string;
+};
+
+export type CellPattern = string;
+
+export type CellPatterns = Array<CellPattern>;
+
+/**
  * ConnectionOut
  */
 export type ConnectionOut = {
+    binance?: BinanceConnectionState | null;
+    bitcoin?: BitcoinStateOut | null;
     /**
      * Connector
      */
@@ -490,6 +998,7 @@ export type CsvExtract = {
  */
 export type CsvProfileConfig = {
     amount_format?: AmountFormat;
+    card_payment_types?: CardTypes;
     card_types?: CardTypes;
     columns: CsvColumns;
     /**
@@ -503,6 +1012,7 @@ export type CsvProfileConfig = {
      * Extract
      */
     extract?: Array<CsvExtract>;
+    family_notes?: FamilyNotes | null;
     /**
      * Format
      */
@@ -522,6 +1032,7 @@ export type CsvProfileConfig = {
      */
     interest_descriptions?: Array<string>;
     overdraft_footer_label?: FooterLabel | null;
+    period_from_filename?: PeriodPattern | null;
     /**
      * Row Order
      */
@@ -576,6 +1087,29 @@ export type EtoroUploadOut = {
      * Raw Records
      */
     raw_records: number;
+};
+
+/**
+ * FamilyNotes
+ *
+ * Whether a row moved money within its account's family, as `column` says (account
+ * family identifier design §5.9): for a row whose type (the type column's value) is one
+ * of `types`, a stripped cell matching one of `within` in full is a move within the
+ * family (family_move true), one matching one of `outside` a movement outside it (false),
+ * and any other a row error naming the column and the rule, never the value. Every other
+ * row's family_move is None: the profile says nothing of it.
+ */
+export type FamilyNotes = {
+    /**
+     * Column
+     */
+    column: string;
+    outside: CellPatterns;
+    /**
+     * Types
+     */
+    types: Array<string>;
+    within: CellPatterns;
 };
 
 /**
@@ -737,7 +1271,30 @@ export type IdentifierCreate = {
     /**
      * Kind
      */
-    kind: 'uk_bank_account';
+    kind: 'uk_bank_account' | 'chain_address';
+    /**
+     * Value
+     */
+    value: string;
+};
+
+/**
+ * IdentifierHoldersRegister
+ *
+ * The own accounts payments to an identifier go into: a card merchant (`value` its
+ * Monzo merchant id, as CardMerchantRegister), or a UK bank account several own accounts
+ * are paid through (`value` its sort code and account number, e.g. "11-22-33 12345678");
+ * none removes them.
+ */
+export type IdentifierHoldersRegister = {
+    /**
+     * Account Ids
+     */
+    account_ids: Array<string>;
+    /**
+     * Kind
+     */
+    kind: 'card_merchant' | 'uk_bank_account';
     /**
      * Value
      */
@@ -779,7 +1336,7 @@ export type IdentifierOut = {
     /**
      * Kind
      */
-    kind: 'uk_bank_account' | 'ibkr_account' | 'trading212_account' | 'etoro_account' | 'card_merchant';
+    kind: 'uk_bank_account' | 'ibkr_account' | 'trading212_account' | 'etoro_account' | 'card_merchant' | 'chain_address' | 'account_family';
     /**
      * Sort Code
      */
@@ -1033,6 +1590,10 @@ export type ImportRowOut = {
      * External Id
      */
     external_id: string | null;
+    /**
+     * Family Move
+     */
+    family_move: boolean | null;
     /**
      * Fee
      */
@@ -1313,6 +1874,195 @@ export type ImportStatementRateOut = {
 };
 
 /**
+ * IncomeCategoryOut
+ */
+export type IncomeCategoryOut = {
+    /**
+     * Amount
+     */
+    amount: string;
+    /**
+     * Category
+     */
+    category: string | null;
+};
+
+/**
+ * IncomeEntryOut
+ *
+ * The positive flows of one transaction in one instrument, added up.
+ */
+export type IncomeEntryOut = {
+    /**
+     * Account Id
+     */
+    account_id: string | null;
+    /**
+     * Account Name
+     */
+    account_name: string | null;
+    /**
+     * Amount
+     */
+    amount: string | null;
+    /**
+     * Booking Date
+     */
+    booking_date: string;
+    /**
+     * Category
+     */
+    category: string | null;
+    /**
+     * Counterparty Name
+     */
+    counterparty_name: string | null;
+    /**
+     * Description
+     */
+    description: string;
+    /**
+     * Hidden Account Name
+     */
+    hidden_account_name: string | null;
+    /**
+     * Income Kind
+     */
+    income_kind: string | null;
+    /**
+     * Instrument
+     */
+    instrument: string;
+    /**
+     * Owner Category
+     */
+    owner_category: string | null;
+    /**
+     * Quantity
+     */
+    quantity: string;
+    /**
+     * Source Category
+     */
+    source_category: string | null;
+    /**
+     * Transaction Id
+     */
+    transaction_id: string;
+};
+
+/**
+ * IncomeGainOut
+ *
+ * One holding's gain over the range: no transaction, so no category to pick.
+ */
+export type IncomeGainOut = {
+    /**
+     * Account Id
+     */
+    account_id: string;
+    /**
+     * Account Name
+     */
+    account_name: string;
+    /**
+     * Amount
+     */
+    amount: string;
+    /**
+     * Category
+     */
+    category: 'investment' | 'fx';
+    /**
+     * Fees
+     */
+    fees: string;
+    /**
+     * Instrument
+     */
+    instrument: string;
+    /**
+     * Instrument Id
+     */
+    instrument_id: string;
+};
+
+/**
+ * IncomeOut
+ *
+ * What came in over a range, in the report currency.
+ */
+export type IncomeOut = {
+    /**
+     * Bucket
+     */
+    bucket: 'day' | 'week' | 'month';
+    /**
+     * Categories
+     */
+    categories: Array<IncomeCategoryOut>;
+    /**
+     * Currency
+     */
+    currency: string;
+    /**
+     * End
+     */
+    end: string;
+    /**
+     * Entries
+     */
+    entries: Array<IncomeEntryOut>;
+    /**
+     * Fees
+     */
+    fees: string;
+    /**
+     * Gains
+     */
+    gains: Array<IncomeGainOut>;
+    /**
+     * Known Categories
+     */
+    known_categories: Array<string>;
+    /**
+     * Missing Count
+     */
+    missing_count: number;
+    /**
+     * Periods
+     */
+    periods: Array<IncomePeriodOut>;
+    reconciliation: ReconciliationOut;
+    /**
+     * Start
+     */
+    start: string;
+    /**
+     * Total
+     */
+    total: string;
+};
+
+/**
+ * IncomePeriodOut
+ */
+export type IncomePeriodOut = {
+    /**
+     * By Category
+     */
+    by_category: Array<IncomeCategoryOut>;
+    /**
+     * Start
+     */
+    start: string;
+    /**
+     * Total
+     */
+    total: string;
+};
+
+/**
  * InstrumentCreate
  */
 export type InstrumentCreate = {
@@ -1349,7 +2099,7 @@ export type InstrumentIdentifierModel = {
     /**
      * Scheme
      */
-    scheme: 'iso4217' | 'isin' | 'figi' | 'ticker_mic' | 'ibkr_conid' | 'etoro_id' | 'trading212_ticker' | 'chain_contract' | 'coingecko';
+    scheme: 'iso4217' | 'isin' | 'figi' | 'ticker_mic' | 'ibkr_conid' | 'etoro_id' | 'trading212_ticker' | 'chain_contract' | 'coingecko' | 'binance_asset' | 'chain_native';
     /**
      * Value
      */
@@ -1405,6 +2155,256 @@ export type InstrumentUpdate = {
 };
 
 /**
+ * InvestmentGroupOut
+ */
+export type InvestmentGroupOut = {
+    /**
+     * Cost
+     */
+    cost: string;
+    /**
+     * Gain Since Bought
+     */
+    gain_since_bought: string;
+    /**
+     * Key
+     */
+    key: string;
+    /**
+     * Known Value
+     */
+    known_value: string;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Range Fees
+     */
+    range_fees: string;
+    /**
+     * Range Gain
+     */
+    range_gain: string;
+    /**
+     * Unknown Cost Count
+     */
+    unknown_cost_count: number;
+    /**
+     * Value
+     */
+    value: string;
+};
+
+/**
+ * InvestmentHoldingOut
+ *
+ * A holding at the range's end: average cost, value, and the range's gain. Money gives
+ * its quantity and fx gain only.
+ */
+export type InvestmentHoldingOut = {
+    /**
+     * Account Id
+     */
+    account_id: string;
+    /**
+     * Account Name
+     */
+    account_name: string;
+    /**
+     * Category
+     */
+    category: 'investment' | 'fx';
+    /**
+     * Cost
+     */
+    cost: string | null;
+    /**
+     * Gain Since Bought
+     */
+    gain_since_bought: string | null;
+    /**
+     * Gain Since Bought Pct
+     */
+    gain_since_bought_pct: string | null;
+    /**
+     * Instrument Id
+     */
+    instrument_id: string;
+    /**
+     * Kind
+     */
+    kind: 'fiat' | 'equity' | 'etf' | 'fund' | 'bond' | 'crypto' | 'option' | 'cfd' | 'other';
+    /**
+     * Quantity
+     */
+    quantity: string;
+    /**
+     * Range Fees
+     */
+    range_fees: string;
+    /**
+     * Range Gain
+     */
+    range_gain: string | null;
+    /**
+     * Status
+     */
+    status: 'ok' | 'missing_price' | 'missing_fx';
+    /**
+     * Symbol
+     */
+    symbol: string;
+    /**
+     * Unknown Quantity
+     */
+    unknown_quantity: string;
+    /**
+     * Value
+     */
+    value: string | null;
+};
+
+/**
+ * InvestmentSaleOut
+ *
+ * A sale booked in the range, at average cost.
+ */
+export type InvestmentSaleOut = {
+    /**
+     * Account Id
+     */
+    account_id: string;
+    /**
+     * Account Name
+     */
+    account_name: string;
+    /**
+     * Booking Date
+     */
+    booking_date: string;
+    /**
+     * Cost
+     */
+    cost: string | null;
+    /**
+     * Fees
+     */
+    fees: string;
+    /**
+     * Instrument Id
+     */
+    instrument_id: string;
+    /**
+     * Proceeds
+     */
+    proceeds: string | null;
+    /**
+     * Quantity
+     */
+    quantity: string;
+    /**
+     * Realised
+     */
+    realised: string | null;
+    /**
+     * Symbol
+     */
+    symbol: string;
+    /**
+     * Transaction Id
+     */
+    transaction_id: string;
+    /**
+     * Unknown Share
+     */
+    unknown_share: string;
+};
+
+/**
+ * InvestmentTotalsOut
+ *
+ * The holdings' figures added up. Value is all of it; cost, known value and since
+ * bought are the part of known cost, so known value less cost is since bought. Holdings
+ * without a value or a range gain are left out of those figures (missing_count).
+ */
+export type InvestmentTotalsOut = {
+    /**
+     * Cost
+     */
+    cost: string;
+    /**
+     * Gain Since Bought
+     */
+    gain_since_bought: string;
+    /**
+     * Known Value
+     */
+    known_value: string;
+    /**
+     * Range Fees
+     */
+    range_fees: string;
+    /**
+     * Range Gain
+     */
+    range_gain: string;
+    /**
+     * Unknown Cost Count
+     */
+    unknown_cost_count: number;
+    /**
+     * Value
+     */
+    value: string;
+};
+
+/**
+ * InvestmentsOut
+ *
+ * The holdings, the sales and their sums over a range, in the report currency.
+ */
+export type InvestmentsOut = {
+    /**
+     * Currency
+     */
+    currency: string;
+    /**
+     * End
+     */
+    end: string;
+    /**
+     * Group By
+     */
+    group_by: 'account' | 'kind';
+    /**
+     * Groups
+     */
+    groups: Array<InvestmentGroupOut>;
+    /**
+     * Holdings
+     */
+    holdings: Array<InvestmentHoldingOut>;
+    /**
+     * Missing Count
+     */
+    missing_count: number;
+    /**
+     * Sales
+     */
+    sales: Array<InvestmentSaleOut>;
+    /**
+     * Start
+     */
+    start: string;
+    total: InvestmentTotalsOut;
+};
+
+export type JsonValue = boolean | number | string | Array<JsonValue> | {
+    [key: string]: JsonValue;
+} | null;
+
+/**
  * MainAccountUpdate
  */
 export type MainAccountUpdate = {
@@ -1450,6 +2450,7 @@ export type NetWorthPointOut = {
  * OfxProfileConfig
  */
 export type OfxProfileConfig = {
+    card_payment_types?: CardTypes;
     card_types?: CardTypes;
     /**
      * Format
@@ -1509,6 +2510,7 @@ export type Pattern = string;
  * PdfProfileConfig
  */
 export type PdfProfileConfig = {
+    card_payment_types?: CardTypes;
     card_types?: CardTypes;
     /**
      * Format
@@ -1520,6 +2522,8 @@ export type PdfProfileConfig = {
     layout: 'hsbc_uk_statement' | 'lloyds_statement' | 'boc_uk_statement' | 'revolut_current_statement' | 'revolut_savings_statement' | 'tembo_statement' | 'lemfi_statement';
     timezone?: TimezoneName | null;
 };
+
+export type PeriodPattern = string;
 
 /**
  * PostingCreate
@@ -1650,6 +2654,7 @@ export type ProfileConfig = ({
  */
 export type QifProfileConfig = {
     amount_format?: AmountFormat;
+    card_payment_types?: CardTypes;
     card_types?: CardTypes;
     date_format: DateFormat;
     encoding?: Encoding;
@@ -1659,6 +2664,32 @@ export type QifProfileConfig = {
     format: 'qif';
     sign?: Sign;
     timezone?: TimezoneName | null;
+};
+
+/**
+ * ReconciliationOut
+ *
+ * What else explains net worth's change over the range: net worth's change is income
+ * less spending, plus moved in kind, coins spent on non-trade fees and unexplained, less
+ * not spending, plus what a missing price or rate leaves out (investment returns §4.6).
+ */
+export type ReconciliationOut = {
+    /**
+     * Moved In Kind
+     */
+    moved_in_kind: string;
+    /**
+     * Non Trade Coin Fees
+     */
+    non_trade_coin_fees: string;
+    /**
+     * Not Spending
+     */
+    not_spending: string;
+    /**
+     * Unexplained
+     */
+    unexplained: string;
 };
 
 /**
@@ -1801,13 +2832,158 @@ export type SnapshotOut = {
 };
 
 /**
+ * SpendingCategoryOut
+ */
+export type SpendingCategoryOut = {
+    /**
+     * Amount
+     */
+    amount: string;
+    /**
+     * Category
+     */
+    category: string | null;
+};
+
+/**
+ * SpendingEntryOut
+ *
+ * The spending flows of one transaction in one instrument, added up: what went out is
+ * positive, a refund negative.
+ */
+export type SpendingEntryOut = {
+    /**
+     * Account Id
+     */
+    account_id: string | null;
+    /**
+     * Account Name
+     */
+    account_name: string | null;
+    /**
+     * Amount
+     */
+    amount: string | null;
+    /**
+     * Booking Date
+     */
+    booking_date: string;
+    /**
+     * Category
+     */
+    category: string | null;
+    /**
+     * Counterparty Name
+     */
+    counterparty_name: string | null;
+    /**
+     * Description
+     */
+    description: string;
+    /**
+     * Hidden Account Name
+     */
+    hidden_account_name: string | null;
+    /**
+     * Instrument
+     */
+    instrument: string;
+    /**
+     * Owner Category
+     */
+    owner_category: string | null;
+    /**
+     * Quantity
+     */
+    quantity: string;
+    /**
+     * Refund
+     */
+    refund: boolean;
+    /**
+     * Source Category
+     */
+    source_category: string | null;
+    /**
+     * Transaction Id
+     */
+    transaction_id: string;
+};
+
+/**
+ * SpendingOut
+ *
+ * What went out over a range, in the report currency.
+ */
+export type SpendingOut = {
+    /**
+     * Bucket
+     */
+    bucket: 'day' | 'week' | 'month';
+    /**
+     * Categories
+     */
+    categories: Array<SpendingCategoryOut>;
+    /**
+     * Currency
+     */
+    currency: string;
+    /**
+     * End
+     */
+    end: string;
+    /**
+     * Entries
+     */
+    entries: Array<SpendingEntryOut>;
+    /**
+     * Known Categories
+     */
+    known_categories: Array<string>;
+    /**
+     * Missing Count
+     */
+    missing_count: number;
+    /**
+     * Periods
+     */
+    periods: Array<SpendingPeriodOut>;
+    /**
+     * Start
+     */
+    start: string;
+    /**
+     * Total
+     */
+    total: string;
+};
+
+/**
+ * SpendingPeriodOut
+ */
+export type SpendingPeriodOut = {
+    /**
+     * By Category
+     */
+    by_category: Array<SpendingCategoryOut>;
+    /**
+     * Start
+     */
+    start: string;
+    /**
+     * Total
+     */
+    total: string;
+};
+
+/**
  * SuggestionOut
  */
 export type SuggestionOut = {
     /**
      * Account Number
      */
-    account_number: string;
+    account_number: string | null;
     /**
      * Identifier Id
      */
@@ -1816,6 +2992,10 @@ export type SuggestionOut = {
      * Incoming
      */
     incoming: number;
+    /**
+     * Kind
+     */
+    kind: 'uk_bank_account' | 'chain_address';
     /**
      * Latest
      */
@@ -1831,7 +3011,11 @@ export type SuggestionOut = {
     /**
      * Sort Code
      */
-    sort_code: string;
+    sort_code: string | null;
+    /**
+     * Value
+     */
+    value: string;
 };
 
 /**
@@ -1887,6 +3071,22 @@ export type Trading212UploadOut = {
 };
 
 /**
+ * TransactionCategoriesUpdate
+ *
+ * Set the owner's category on transactions, or clear it with null.
+ */
+export type TransactionCategoriesUpdate = {
+    /**
+     * Category
+     */
+    category: string | null;
+    /**
+     * Transaction Ids
+     */
+    transaction_ids: Array<string>;
+};
+
+/**
  * TransactionCreate
  */
 export type TransactionCreate = {
@@ -1917,6 +3117,18 @@ export type TransactionOut = {
      */
     booking_date: string;
     /**
+     * Cancels Transaction Id
+     */
+    cancels_transaction_id: string | null;
+    /**
+     * Card Lifecycle Id
+     */
+    card_lifecycle_id: string | null;
+    /**
+     * Card Reversal
+     */
+    card_reversal: boolean | null;
+    /**
      * Description
      */
     description: string;
@@ -1936,6 +3148,10 @@ export type TransactionOut = {
      * Postings
      */
     postings: Array<PostingOut>;
+    /**
+     * Refund
+     */
+    refund: boolean;
     /**
      * Status
      */
@@ -2004,7 +3220,7 @@ export type TransferOut = {
     /**
      * Review Reason
      */
-    review_reason: 'several_candidates' | 'amount_differs' | null;
+    review_reason: 'several_candidates' | 'amount_differs' | 'not_listed_in_full' | null;
     /**
      * Status
      */
@@ -2060,6 +3276,140 @@ export type ValidationError = {
      */
     type: string;
 };
+
+/**
+ * BinanceConnectionCreate
+ */
+export type BinanceConnectionCreateWritable = {
+    /**
+     * Api Key
+     */
+    api_key: string;
+    /**
+     * Api Secret
+     */
+    api_secret?: string | null;
+    /**
+     * Display Name
+     */
+    display_name: string;
+    /**
+     * Key Type
+     */
+    key_type: 'hmac' | 'ed25519';
+    /**
+     * Private Key
+     */
+    private_key?: string | null;
+    /**
+     * Private Key Passphrase
+     */
+    private_key_passphrase?: string | null;
+};
+
+/**
+ * BinanceConnectionUpdate
+ */
+export type BinanceConnectionUpdateWritable = {
+    /**
+     * Api Key
+     */
+    api_key: string;
+    /**
+     * Api Secret
+     */
+    api_secret?: string | null;
+    /**
+     * Key Type
+     */
+    key_type: 'hmac' | 'ed25519';
+    /**
+     * Private Key
+     */
+    private_key?: string | null;
+    /**
+     * Private Key Passphrase
+     */
+    private_key_passphrase?: string | null;
+};
+
+/**
+ * BitcoinPreviewIn
+ *
+ * A wallet in one of its three forms (design 5.1). The keys, descriptors and addresses
+ * are secret: a master public key reveals every address the wallet will ever use. Checked in
+ * the route (keys.py), whose messages never repeat the input.
+ */
+export type BitcoinPreviewInWritable = {
+    /**
+     * Addresses
+     */
+    addresses?: Array<string>;
+    /**
+     * Descriptors
+     */
+    descriptors?: Array<string>;
+    /**
+     * Electrum Type
+     */
+    electrum_type?: 'single' | 'multisig' | '2fa' | 'old' | null;
+    /**
+     * Form
+     */
+    form: 'electrum' | 'descriptor' | 'addresses';
+    /**
+     * Keys
+     */
+    keys?: Array<string>;
+    /**
+     * Threshold
+     */
+    threshold?: number | null;
+};
+
+/**
+ * BitcoinWalletCreate
+ */
+export type BitcoinWalletCreateWritable = {
+    /**
+     * Addresses
+     */
+    addresses?: Array<string>;
+    /**
+     * Descriptors
+     */
+    descriptors?: Array<string>;
+    /**
+     * Display Name
+     */
+    display_name: string;
+    /**
+     * Electrum Type
+     */
+    electrum_type?: 'single' | 'multisig' | '2fa' | 'old' | null;
+    /**
+     * Form
+     */
+    form: 'electrum' | 'descriptor' | 'addresses';
+    /**
+     * Gaps
+     */
+    gaps?: {
+        [key: string]: {
+            [key: string]: unknown;
+        };
+    } | null;
+    /**
+     * Keys
+     */
+    keys?: Array<string>;
+    /**
+     * Threshold
+     */
+    threshold?: number | null;
+};
+
+export type CellPatternsWritable = Array<CellPattern>;
 
 /**
  * EtoroConnectionIn
@@ -2118,6 +3468,10 @@ export type IbkrConnectionUpdateWritable = {
      */
     token_expires_on: string;
 };
+
+export type JsonValueWritable = boolean | number | string | Array<JsonValueWritable> | {
+    [key: string]: JsonValueWritable;
+} | null;
 
 /**
  * MonzoConnectionCreate
@@ -2201,6 +3555,81 @@ export type CreateMonzoConnectionResponses = {
 };
 
 export type CreateMonzoConnectionResponse = CreateMonzoConnectionResponses[keyof CreateMonzoConnectionResponses];
+
+export type CreateBinanceConnectionData = {
+    body: BinanceConnectionCreateWritable;
+    path?: never;
+    query?: never;
+    url: '/api/v1/connections/binance';
+};
+
+export type CreateBinanceConnectionErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CreateBinanceConnectionError = CreateBinanceConnectionErrors[keyof CreateBinanceConnectionErrors];
+
+export type CreateBinanceConnectionResponses = {
+    /**
+     * Successful Response
+     */
+    201: ConnectionOut;
+};
+
+export type CreateBinanceConnectionResponse = CreateBinanceConnectionResponses[keyof CreateBinanceConnectionResponses];
+
+export type CreateBitcoinConnectionData = {
+    body: BitcoinWalletCreateWritable;
+    path?: never;
+    query?: never;
+    url: '/api/v1/connections/bitcoin';
+};
+
+export type CreateBitcoinConnectionErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CreateBitcoinConnectionError = CreateBitcoinConnectionErrors[keyof CreateBitcoinConnectionErrors];
+
+export type CreateBitcoinConnectionResponses = {
+    /**
+     * Successful Response
+     */
+    201: ConnectionOut;
+};
+
+export type CreateBitcoinConnectionResponse = CreateBitcoinConnectionResponses[keyof CreateBitcoinConnectionResponses];
+
+export type PreviewBitcoinWalletData = {
+    body: BitcoinPreviewInWritable;
+    path?: never;
+    query?: never;
+    url: '/api/v1/connections/bitcoin/preview';
+};
+
+export type PreviewBitcoinWalletErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type PreviewBitcoinWalletError = PreviewBitcoinWalletErrors[keyof PreviewBitcoinWalletErrors];
+
+export type PreviewBitcoinWalletResponses = {
+    /**
+     * Successful Response
+     */
+    200: BitcoinPreviewOut;
+};
+
+export type PreviewBitcoinWalletResponse = PreviewBitcoinWalletResponses[keyof PreviewBitcoinWalletResponses];
 
 export type CreateEtoroConnectionData = {
     body: EtoroConnectionInWritable;
@@ -2331,6 +3760,66 @@ export type AuthorizeConnectionResponses = {
 };
 
 export type AuthorizeConnectionResponse = AuthorizeConnectionResponses[keyof AuthorizeConnectionResponses];
+
+export type UpdateBinanceConnectionData = {
+    body: BinanceConnectionUpdateWritable;
+    path: {
+        /**
+         * Connection Id
+         */
+        connection_id: string;
+    };
+    query?: never;
+    url: '/api/v1/connections/{connection_id}/binance';
+};
+
+export type UpdateBinanceConnectionErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type UpdateBinanceConnectionError = UpdateBinanceConnectionErrors[keyof UpdateBinanceConnectionErrors];
+
+export type UpdateBinanceConnectionResponses = {
+    /**
+     * Successful Response
+     */
+    200: ConnectionOut;
+};
+
+export type UpdateBinanceConnectionResponse = UpdateBinanceConnectionResponses[keyof UpdateBinanceConnectionResponses];
+
+export type UpdateBitcoinGapsData = {
+    body: BitcoinGapsUpdate;
+    path: {
+        /**
+         * Connection Id
+         */
+        connection_id: string;
+    };
+    query?: never;
+    url: '/api/v1/connections/{connection_id}/bitcoin/gaps';
+};
+
+export type UpdateBitcoinGapsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type UpdateBitcoinGapsError = UpdateBitcoinGapsErrors[keyof UpdateBitcoinGapsErrors];
+
+export type UpdateBitcoinGapsResponses = {
+    /**
+     * Successful Response
+     */
+    200: ConnectionOut;
+};
+
+export type UpdateBitcoinGapsResponse = UpdateBitcoinGapsResponses[keyof UpdateBitcoinGapsResponses];
 
 export type DisableConnectionData = {
     body?: never;
@@ -2638,6 +4127,24 @@ export type UploadTrading212ExportResponses = {
 
 export type UploadTrading212ExportResponse = UploadTrading212ExportResponses[keyof UploadTrading212ExportResponses];
 
+export type ListAccountTypesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/finance/account-types';
+};
+
+export type ListAccountTypesResponses = {
+    /**
+     * Response List Account Types
+     *
+     * Successful Response
+     */
+    200: Array<AccountTypeOut>;
+};
+
+export type ListAccountTypesResponse = ListAccountTypesResponses[keyof ListAccountTypesResponses];
+
 export type ListAccountsData = {
     body?: never;
     path?: never;
@@ -2705,6 +4212,31 @@ export type RegisterCardMerchantResponses = {
 };
 
 export type RegisterCardMerchantResponse = RegisterCardMerchantResponses[keyof RegisterCardMerchantResponses];
+
+export type RegisterIdentifierHoldersData = {
+    body: IdentifierHoldersRegister;
+    path?: never;
+    query?: never;
+    url: '/api/v1/finance/accounts/identifiers/holders';
+};
+
+export type RegisterIdentifierHoldersErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RegisterIdentifierHoldersError = RegisterIdentifierHoldersErrors[keyof RegisterIdentifierHoldersErrors];
+
+export type RegisterIdentifierHoldersResponses = {
+    /**
+     * Successful Response
+     */
+    200: IdentifierOut;
+};
+
+export type RegisterIdentifierHoldersResponse = RegisterIdentifierHoldersResponses[keyof RegisterIdentifierHoldersResponses];
 
 export type RenameAccountData = {
     body: AccountRename;
@@ -2922,6 +4454,36 @@ export type SetMainAccountResponses = {
 
 export type SetMainAccountResponse = SetMainAccountResponses[keyof SetMainAccountResponses];
 
+export type SetAccountReportingData = {
+    body: AccountReportingUpdate;
+    path: {
+        /**
+         * Account Id
+         */
+        account_id: string;
+    };
+    query?: never;
+    url: '/api/v1/finance/accounts/{account_id}/reporting';
+};
+
+export type SetAccountReportingErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SetAccountReportingError = SetAccountReportingErrors[keyof SetAccountReportingErrors];
+
+export type SetAccountReportingResponses = {
+    /**
+     * Successful Response
+     */
+    200: AccountOut;
+};
+
+export type SetAccountReportingResponse = SetAccountReportingResponses[keyof SetAccountReportingResponses];
+
 export type RecordSnapshotData = {
     body: SnapshotCreate;
     path: {
@@ -2951,6 +4513,48 @@ export type RecordSnapshotResponses = {
 };
 
 export type RecordSnapshotResponse = RecordSnapshotResponses[keyof RecordSnapshotResponses];
+
+export type GetCashFlowData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Start
+         */
+        start?: string | null;
+        /**
+         * End
+         */
+        end?: string | null;
+        /**
+         * Bucket
+         */
+        bucket?: 'day' | 'week' | 'month';
+        /**
+         * Currency
+         */
+        currency?: string | null;
+    };
+    url: '/api/v1/finance/cash-flow';
+};
+
+export type GetCashFlowErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetCashFlowError = GetCashFlowErrors[keyof GetCashFlowErrors];
+
+export type GetCashFlowResponses = {
+    /**
+     * Successful Response
+     */
+    200: CashFlowOut;
+};
+
+export type GetCashFlowResponse = GetCashFlowResponses[keyof GetCashFlowResponses];
 
 export type RecordFxRateData = {
     body: FxRateCreate;
@@ -2985,6 +4589,14 @@ export type GetHoldingsData = {
          * Date
          */
         date?: string | null;
+        /**
+         * All Accounts
+         */
+        all_accounts?: boolean;
+        /**
+         * Currency
+         */
+        currency?: string | null;
     };
     url: '/api/v1/finance/holdings';
 };
@@ -3263,6 +4875,56 @@ export type RollbackImportResponses = {
 
 export type RollbackImportResponse = RollbackImportResponses[keyof RollbackImportResponses];
 
+export type GetIncomeData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Start
+         */
+        start?: string | null;
+        /**
+         * End
+         */
+        end?: string | null;
+        /**
+         * Bucket
+         */
+        bucket?: 'day' | 'week' | 'month';
+        /**
+         * Account Id
+         */
+        account_id?: string | null;
+        /**
+         * Category
+         */
+        category?: string | null;
+        /**
+         * Currency
+         */
+        currency?: string | null;
+    };
+    url: '/api/v1/finance/income';
+};
+
+export type GetIncomeErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetIncomeError = GetIncomeErrors[keyof GetIncomeErrors];
+
+export type GetIncomeResponses = {
+    /**
+     * Successful Response
+     */
+    200: IncomeOut;
+};
+
+export type GetIncomeResponse = GetIncomeResponses[keyof GetIncomeResponses];
+
 export type ListInstrumentsData = {
     body?: never;
     path?: never;
@@ -3350,6 +5012,48 @@ export type UpdateInstrumentResponses = {
 
 export type UpdateInstrumentResponse = UpdateInstrumentResponses[keyof UpdateInstrumentResponses];
 
+export type GetInvestmentsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Start
+         */
+        start?: string | null;
+        /**
+         * End
+         */
+        end?: string | null;
+        /**
+         * Currency
+         */
+        currency?: string | null;
+        /**
+         * Group By
+         */
+        group_by?: 'account' | 'kind';
+    };
+    url: '/api/v1/finance/investments';
+};
+
+export type GetInvestmentsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetInvestmentsError = GetInvestmentsErrors[keyof GetInvestmentsErrors];
+
+export type GetInvestmentsResponses = {
+    /**
+     * Successful Response
+     */
+    200: InvestmentsOut;
+};
+
+export type GetInvestmentsResponse = GetInvestmentsResponses[keyof GetInvestmentsResponses];
+
 export type GetNetWorthData = {
     body?: never;
     path?: never;
@@ -3362,6 +5066,14 @@ export type GetNetWorthData = {
          * End
          */
         end?: string | null;
+        /**
+         * Currency
+         */
+        currency?: string | null;
+        /**
+         * Opening
+         */
+        opening?: boolean;
     };
     url: '/api/v1/finance/net-worth';
 };
@@ -3451,6 +5163,81 @@ export type UpdateFinanceSettingsResponses = {
 };
 
 export type UpdateFinanceSettingsResponse = UpdateFinanceSettingsResponses[keyof UpdateFinanceSettingsResponses];
+
+export type GetSpendingData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Start
+         */
+        start?: string | null;
+        /**
+         * End
+         */
+        end?: string | null;
+        /**
+         * Bucket
+         */
+        bucket?: 'day' | 'week' | 'month';
+        /**
+         * Account Id
+         */
+        account_id?: string | null;
+        /**
+         * Category
+         */
+        category?: string | null;
+        /**
+         * Currency
+         */
+        currency?: string | null;
+    };
+    url: '/api/v1/finance/spending';
+};
+
+export type GetSpendingErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetSpendingError = GetSpendingErrors[keyof GetSpendingErrors];
+
+export type GetSpendingResponses = {
+    /**
+     * Successful Response
+     */
+    200: SpendingOut;
+};
+
+export type GetSpendingResponse = GetSpendingResponses[keyof GetSpendingResponses];
+
+export type SetTransactionCategoriesData = {
+    body: TransactionCategoriesUpdate;
+    path?: never;
+    query?: never;
+    url: '/api/v1/finance/transaction-categories';
+};
+
+export type SetTransactionCategoriesErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SetTransactionCategoriesError = SetTransactionCategoriesErrors[keyof SetTransactionCategoriesErrors];
+
+export type SetTransactionCategoriesResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type SetTransactionCategoriesResponse = SetTransactionCategoriesResponses[keyof SetTransactionCategoriesResponses];
 
 export type PostTransactionData = {
     body: TransactionCreate;

@@ -101,6 +101,17 @@
             ],
             "title": "Tax Wrapper",
             "type": "string"
+          },
+          "type_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Type Key"
           }
         },
         "required": [
@@ -134,6 +145,10 @@
               }
             ],
             "title": "Closed On"
+          },
+          "excluded_from_reports": {
+            "title": "Excluded From Reports",
+            "type": "boolean"
           },
           "id": {
             "format": "uuid",
@@ -252,6 +267,17 @@
             ],
             "title": "Tax Wrapper",
             "type": "string"
+          },
+          "type_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Type Key"
           }
         },
         "required": [
@@ -269,22 +295,250 @@
           "status",
           "opened_on",
           "closed_on",
-          "system"
+          "system",
+          "excluded_from_reports",
+          "type_key"
         ],
         "title": "AccountOut",
         "type": "object"
       },
       "AccountRename": {
+        "description": "Rename the account, set its type (one with no API), or both; type_key null clears it.",
         "properties": {
           "name": {
-            "title": "Name",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "type_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Type Key"
+          }
+        },
+        "title": "AccountRename",
+        "type": "object"
+      },
+      "AccountReportingUpdate": {
+        "properties": {
+          "excluded": {
+            "title": "Excluded",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "excluded"
+        ],
+        "title": "AccountReportingUpdate",
+        "type": "object"
+      },
+      "AccountShapeOut": {
+        "properties": {
+          "balance_mode": {
+            "enum": [
+              "transactions",
+              "snapshots",
+              "hybrid"
+            ],
+            "title": "Balance Mode",
+            "type": "string"
+          },
+          "ledger_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "asset",
+                  "liability",
+                  "income",
+                  "expense",
+                  "equity"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ledger Type"
+          },
+          "subtype": {
+            "enum": [
+              "bank",
+              "savings_pot",
+              "broker",
+              "exchange",
+              "wallet",
+              "in_transit",
+              "manual_asset",
+              "other"
+            ],
+            "title": "Subtype",
+            "type": "string"
+          },
+          "tax_wrapper": {
+            "enum": [
+              "none",
+              "isa",
+              "sipp",
+              "lisa",
+              "gia"
+            ],
+            "title": "Tax Wrapper",
             "type": "string"
           }
         },
         "required": [
-          "name"
+          "ledger_type",
+          "subtype",
+          "tax_wrapper",
+          "balance_mode"
         ],
-        "title": "AccountRename",
+        "title": "AccountShapeOut",
+        "type": "object"
+      },
+      "AccountTypeApiOut": {
+        "properties": {
+          "config": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JSONValue"
+            },
+            "title": "Config",
+            "type": "object"
+          },
+          "connector": {
+            "title": "Connector",
+            "type": "string"
+          }
+        },
+        "required": [
+          "connector",
+          "config"
+        ],
+        "title": "AccountTypeApiOut",
+        "type": "object"
+      },
+      "AccountTypeFileOut": {
+        "properties": {
+          "config": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProfileConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "format": {
+            "title": "Format",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "recommended": {
+            "title": "Recommended",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "label",
+          "format",
+          "recommended",
+          "config"
+        ],
+        "title": "AccountTypeFileOut",
+        "type": "object"
+      },
+      "AccountTypeOut": {
+        "properties": {
+          "api": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AccountTypeApiOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "family": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Family"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/AccountTypeFileOut"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "funding": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Funding",
+            "type": "array"
+          },
+          "institution": {
+            "title": "Institution",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "shape": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AccountShapeOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "key",
+          "institution",
+          "label",
+          "name",
+          "shape",
+          "api",
+          "files",
+          "funding",
+          "family"
+        ],
+        "title": "AccountTypeOut",
         "type": "object"
       },
       "AmountFormat": {
@@ -344,6 +598,514 @@
           "balance_mode"
         ],
         "title": "BalanceModeUpdate",
+        "type": "object"
+      },
+      "BinanceConnectionCreate": {
+        "properties": {
+          "api_key": {
+            "format": "password",
+            "title": "Api Key",
+            "type": "string",
+            "writeOnly": true
+          },
+          "api_secret": {
+            "anyOf": [
+              {
+                "format": "password",
+                "type": "string",
+                "writeOnly": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Secret"
+          },
+          "display_name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Display Name",
+            "type": "string"
+          },
+          "key_type": {
+            "enum": [
+              "hmac",
+              "ed25519"
+            ],
+            "title": "Key Type",
+            "type": "string"
+          },
+          "private_key": {
+            "anyOf": [
+              {
+                "format": "password",
+                "type": "string",
+                "writeOnly": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Private Key"
+          },
+          "private_key_passphrase": {
+            "anyOf": [
+              {
+                "format": "password",
+                "type": "string",
+                "writeOnly": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Private Key Passphrase"
+          }
+        },
+        "required": [
+          "key_type",
+          "api_key",
+          "display_name"
+        ],
+        "title": "BinanceConnectionCreate",
+        "type": "object"
+      },
+      "BinanceConnectionState": {
+        "properties": {
+          "differences": {
+            "items": {
+              "$ref": "#/components/schemas/BinanceDifferenceOut"
+            },
+            "title": "Differences",
+            "type": "array"
+          },
+          "first_sync_done": {
+            "title": "First Sync Done",
+            "type": "boolean"
+          },
+          "flags": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Flags",
+            "type": "array"
+          },
+          "wallets": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Wallets",
+            "type": "array"
+          }
+        },
+        "required": [
+          "wallets",
+          "first_sync_done",
+          "differences",
+          "flags"
+        ],
+        "title": "BinanceConnectionState",
+        "type": "object"
+      },
+      "BinanceConnectionUpdate": {
+        "properties": {
+          "api_key": {
+            "format": "password",
+            "title": "Api Key",
+            "type": "string",
+            "writeOnly": true
+          },
+          "api_secret": {
+            "anyOf": [
+              {
+                "format": "password",
+                "type": "string",
+                "writeOnly": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Secret"
+          },
+          "key_type": {
+            "enum": [
+              "hmac",
+              "ed25519"
+            ],
+            "title": "Key Type",
+            "type": "string"
+          },
+          "private_key": {
+            "anyOf": [
+              {
+                "format": "password",
+                "type": "string",
+                "writeOnly": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Private Key"
+          },
+          "private_key_passphrase": {
+            "anyOf": [
+              {
+                "format": "password",
+                "type": "string",
+                "writeOnly": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Private Key Passphrase"
+          }
+        },
+        "required": [
+          "key_type",
+          "api_key"
+        ],
+        "title": "BinanceConnectionUpdate",
+        "type": "object"
+      },
+      "BinanceDifferenceOut": {
+        "description": "A reconciliation difference that still holds: where and when, never an amount.",
+        "properties": {
+          "account_id": {
+            "format": "uuid",
+            "title": "Account Id",
+            "type": "string"
+          },
+          "from_at": {
+            "format": "date-time",
+            "title": "From At",
+            "type": "string"
+          },
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          },
+          "to_at": {
+            "format": "date-time",
+            "title": "To At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_id",
+          "symbol",
+          "from_at",
+          "to_at"
+        ],
+        "title": "BinanceDifferenceOut",
+        "type": "object"
+      },
+      "BitcoinBranchesOut": {
+        "properties": {
+          "change": {
+            "title": "Change",
+            "type": "integer"
+          },
+          "receiving": {
+            "title": "Receiving",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "receiving",
+          "change"
+        ],
+        "title": "BitcoinBranchesOut",
+        "type": "object"
+      },
+      "BitcoinGapsUpdate": {
+        "properties": {
+          "gaps": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Gaps",
+            "type": "object"
+          }
+        },
+        "required": [
+          "gaps"
+        ],
+        "title": "BitcoinGapsUpdate",
+        "type": "object"
+      },
+      "BitcoinPreviewIn": {
+        "description": "A wallet in one of its three forms (design 5.1). The keys, descriptors and addresses\nare secret: a master public key reveals every address the wallet will ever use. Checked in\nthe route (keys.py), whose messages never repeat the input.",
+        "properties": {
+          "addresses": {
+            "default": [],
+            "items": {
+              "format": "password",
+              "type": "string",
+              "writeOnly": true
+            },
+            "title": "Addresses",
+            "type": "array"
+          },
+          "descriptors": {
+            "default": [],
+            "items": {
+              "format": "password",
+              "type": "string",
+              "writeOnly": true
+            },
+            "title": "Descriptors",
+            "type": "array"
+          },
+          "electrum_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "single",
+                  "multisig",
+                  "2fa",
+                  "old"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Electrum Type"
+          },
+          "form": {
+            "enum": [
+              "electrum",
+              "descriptor",
+              "addresses"
+            ],
+            "title": "Form",
+            "type": "string"
+          },
+          "keys": {
+            "default": [],
+            "items": {
+              "format": "password",
+              "type": "string",
+              "writeOnly": true
+            },
+            "title": "Keys",
+            "type": "array"
+          },
+          "threshold": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Threshold"
+          }
+        },
+        "required": [
+          "form"
+        ],
+        "title": "BitcoinPreviewIn",
+        "type": "object"
+      },
+      "BitcoinPreviewOut": {
+        "properties": {
+          "first_receiving_address": {
+            "title": "First Receiving Address",
+            "type": "string"
+          },
+          "script_type": {
+            "title": "Script Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "first_receiving_address",
+          "script_type"
+        ],
+        "title": "BitcoinPreviewOut",
+        "type": "object"
+      },
+      "BitcoinStateOut": {
+        "description": "What the connection card shows; never a key, a descriptor or an address.",
+        "properties": {
+          "electrum_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "single",
+                  "multisig",
+                  "2fa",
+                  "old"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Electrum Type"
+          },
+          "form": {
+            "enum": [
+              "electrum",
+              "descriptor",
+              "addresses"
+            ],
+            "title": "Form",
+            "type": "string"
+          },
+          "gaps": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "type": "object"
+            },
+            "title": "Gaps",
+            "type": "object"
+          },
+          "last_check": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Check"
+          },
+          "scanned": {
+            "$ref": "#/components/schemas/BitcoinBranchesOut"
+          },
+          "server": {
+            "title": "Server",
+            "type": "string"
+          },
+          "unconfirmed": {
+            "title": "Unconfirmed",
+            "type": "integer"
+          },
+          "used": {
+            "$ref": "#/components/schemas/BitcoinBranchesOut"
+          }
+        },
+        "required": [
+          "form",
+          "electrum_type",
+          "scanned",
+          "used",
+          "last_check",
+          "unconfirmed",
+          "server",
+          "gaps"
+        ],
+        "title": "BitcoinStateOut",
+        "type": "object"
+      },
+      "BitcoinWalletCreate": {
+        "properties": {
+          "addresses": {
+            "default": [],
+            "items": {
+              "format": "password",
+              "type": "string",
+              "writeOnly": true
+            },
+            "title": "Addresses",
+            "type": "array"
+          },
+          "descriptors": {
+            "default": [],
+            "items": {
+              "format": "password",
+              "type": "string",
+              "writeOnly": true
+            },
+            "title": "Descriptors",
+            "type": "array"
+          },
+          "display_name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Display Name",
+            "type": "string"
+          },
+          "electrum_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "single",
+                  "multisig",
+                  "2fa",
+                  "old"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Electrum Type"
+          },
+          "form": {
+            "enum": [
+              "electrum",
+              "descriptor",
+              "addresses"
+            ],
+            "title": "Form",
+            "type": "string"
+          },
+          "gaps": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gaps"
+          },
+          "keys": {
+            "default": [],
+            "items": {
+              "format": "password",
+              "type": "string",
+              "writeOnly": true
+            },
+            "title": "Keys",
+            "type": "array"
+          },
+          "threshold": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Threshold"
+          }
+        },
+        "required": [
+          "form",
+          "display_name"
+        ],
+        "title": "BitcoinWalletCreate",
         "type": "object"
       },
       "Body_stage_import": {
@@ -590,8 +1352,244 @@
         "maxItems": 50,
         "type": "array"
       },
+      "CashFlowCategoryOut": {
+        "properties": {
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "income": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Income",
+            "type": "string"
+          },
+          "spending": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Spending",
+            "type": "string"
+          }
+        },
+        "required": [
+          "category",
+          "income",
+          "spending"
+        ],
+        "title": "CashFlowCategoryOut",
+        "type": "object"
+      },
+      "CashFlowHiddenAccountOut": {
+        "description": "Money moved between an account left out of reports and those still in them.",
+        "properties": {
+          "account_id": {
+            "format": "uuid",
+            "title": "Account Id",
+            "type": "string"
+          },
+          "moved_in": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Moved In",
+            "type": "string"
+          },
+          "moved_out": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Moved Out",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_id",
+          "name",
+          "moved_in",
+          "moved_out"
+        ],
+        "title": "CashFlowHiddenAccountOut",
+        "type": "object"
+      },
+      "CashFlowOut": {
+        "description": "Income and spending in the report currency; spending is positive.",
+        "properties": {
+          "bucket": {
+            "enum": [
+              "day",
+              "week",
+              "month"
+            ],
+            "title": "Bucket",
+            "type": "string"
+          },
+          "categories": {
+            "items": {
+              "$ref": "#/components/schemas/CashFlowCategoryOut"
+            },
+            "title": "Categories",
+            "type": "array"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "end": {
+            "format": "date",
+            "title": "End",
+            "type": "string"
+          },
+          "hidden_accounts": {
+            "items": {
+              "$ref": "#/components/schemas/CashFlowHiddenAccountOut"
+            },
+            "title": "Hidden Accounts",
+            "type": "array"
+          },
+          "income": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Income",
+            "type": "string"
+          },
+          "missing_count": {
+            "title": "Missing Count",
+            "type": "integer"
+          },
+          "net": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Net",
+            "type": "string"
+          },
+          "payees": {
+            "items": {
+              "$ref": "#/components/schemas/CashFlowPayeeOut"
+            },
+            "title": "Payees",
+            "type": "array"
+          },
+          "periods": {
+            "items": {
+              "$ref": "#/components/schemas/CashFlowPeriodOut"
+            },
+            "title": "Periods",
+            "type": "array"
+          },
+          "reconciliation": {
+            "$ref": "#/components/schemas/ReconciliationOut"
+          },
+          "spending": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Spending",
+            "type": "string"
+          },
+          "start": {
+            "format": "date",
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "bucket",
+          "currency",
+          "income",
+          "spending",
+          "net",
+          "missing_count",
+          "periods",
+          "categories",
+          "payees",
+          "hidden_accounts",
+          "reconciliation"
+        ],
+        "title": "CashFlowOut",
+        "type": "object"
+      },
+      "CashFlowPayeeOut": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "spending": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Spending",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "spending"
+        ],
+        "title": "CashFlowPayeeOut",
+        "type": "object"
+      },
+      "CashFlowPeriodOut": {
+        "properties": {
+          "income": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Income",
+            "type": "string"
+          },
+          "spending": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Spending",
+            "type": "string"
+          },
+          "start": {
+            "format": "date",
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "income",
+          "spending"
+        ],
+        "title": "CashFlowPeriodOut",
+        "type": "object"
+      },
+      "CellPattern": {
+        "maxLength": 500,
+        "type": "string"
+      },
+      "CellPatterns": {
+        "items": {
+          "$ref": "#/components/schemas/CellPattern"
+        },
+        "maxItems": 10,
+        "minItems": 1,
+        "type": "array"
+      },
       "ConnectionOut": {
         "properties": {
+          "binance": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BinanceConnectionState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "bitcoin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BitcoinStateOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "connector": {
             "title": "Connector",
             "type": "string"
@@ -974,6 +1972,9 @@
               "thousands_separator": ""
             }
           },
+          "card_payment_types": {
+            "$ref": "#/components/schemas/CardTypes"
+          },
           "card_types": {
             "$ref": "#/components/schemas/CardTypes"
           },
@@ -1010,6 +2011,16 @@
             "maxItems": 10,
             "title": "Extract",
             "type": "array"
+          },
+          "family_notes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FamilyNotes"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "format": {
             "const": "csv",
@@ -1053,6 +2064,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/FooterLabel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "period_from_filename": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PeriodPattern"
               },
               {
                 "type": "null"
@@ -1192,6 +2213,40 @@
           "raw_records"
         ],
         "title": "EtoroUploadOut",
+        "type": "object"
+      },
+      "FamilyNotes": {
+        "additionalProperties": false,
+        "description": "Whether a row moved money within its account's family, as `column` says (account\nfamily identifier design \u00a75.9): for a row whose type (the type column's value) is one\nof `types`, a stripped cell matching one of `within` in full is a move within the\nfamily (family_move true), one matching one of `outside` a movement outside it (false),\nand any other a row error naming the column and the rule, never the value. Every other\nrow's family_move is None: the profile says nothing of it.",
+        "properties": {
+          "column": {
+            "title": "Column",
+            "type": "string"
+          },
+          "outside": {
+            "$ref": "#/components/schemas/CellPatterns"
+          },
+          "types": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Types",
+            "type": "array"
+          },
+          "within": {
+            "$ref": "#/components/schemas/CellPatterns"
+          }
+        },
+        "required": [
+          "column",
+          "types",
+          "within",
+          "outside"
+        ],
+        "title": "FamilyNotes",
         "type": "object"
       },
       "FinanceSettingsOut": {
@@ -1464,7 +2519,10 @@
       "IdentifierCreate": {
         "properties": {
           "kind": {
-            "const": "uk_bank_account",
+            "enum": [
+              "uk_bank_account",
+              "chain_address"
+            ],
             "title": "Kind",
             "type": "string"
           },
@@ -1478,6 +2536,38 @@
           "value"
         ],
         "title": "IdentifierCreate",
+        "type": "object"
+      },
+      "IdentifierHoldersRegister": {
+        "description": "The own accounts payments to an identifier go into: a card merchant (`value` its\nMonzo merchant id, as CardMerchantRegister), or a UK bank account several own accounts\nare paid through (`value` its sort code and account number, e.g. \"11-22-33 12345678\");\nnone removes them.",
+        "properties": {
+          "account_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Account Ids",
+            "type": "array"
+          },
+          "kind": {
+            "enum": [
+              "card_merchant",
+              "uk_bank_account"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "value",
+          "account_ids"
+        ],
+        "title": "IdentifierHoldersRegister",
         "type": "object"
       },
       "IdentifierOut": {
@@ -1545,7 +2635,9 @@
               "ibkr_account",
               "trading212_account",
               "etoro_account",
-              "card_merchant"
+              "card_merchant",
+              "chain_address",
+              "account_family"
             ],
             "title": "Kind",
             "type": "string"
@@ -2073,6 +3165,17 @@
             ],
             "title": "External Id"
           },
+          "family_move": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Family Move"
+          },
           "fee": {
             "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
             "title": "Fee",
@@ -2345,6 +3448,7 @@
           "occurred_at",
           "time_unit",
           "interest",
+          "family_move",
           "value_date",
           "description",
           "payee",
@@ -2889,6 +3993,356 @@
         "title": "ImportStatementRateOut",
         "type": "object"
       },
+      "IncomeCategoryOut": {
+        "properties": {
+          "amount": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Amount",
+            "type": "string"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          }
+        },
+        "required": [
+          "category",
+          "amount"
+        ],
+        "title": "IncomeCategoryOut",
+        "type": "object"
+      },
+      "IncomeEntryOut": {
+        "description": "The positive flows of one transaction in one instrument, added up.",
+        "properties": {
+          "account_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Id"
+          },
+          "account_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Name"
+          },
+          "amount": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount"
+          },
+          "booking_date": {
+            "format": "date",
+            "title": "Booking Date",
+            "type": "string"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "counterparty_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Counterparty Name"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "hidden_account_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hidden Account Name"
+          },
+          "income_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Income Kind"
+          },
+          "instrument": {
+            "title": "Instrument",
+            "type": "string"
+          },
+          "owner_category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Category"
+          },
+          "quantity": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Quantity",
+            "type": "string"
+          },
+          "source_category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Category"
+          },
+          "transaction_id": {
+            "format": "uuid",
+            "title": "Transaction Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "transaction_id",
+          "booking_date",
+          "account_id",
+          "account_name",
+          "description",
+          "counterparty_name",
+          "quantity",
+          "instrument",
+          "amount",
+          "source_category",
+          "income_kind",
+          "owner_category",
+          "category",
+          "hidden_account_name"
+        ],
+        "title": "IncomeEntryOut",
+        "type": "object"
+      },
+      "IncomeGainOut": {
+        "description": "One holding's gain over the range: no transaction, so no category to pick.",
+        "properties": {
+          "account_id": {
+            "format": "uuid",
+            "title": "Account Id",
+            "type": "string"
+          },
+          "account_name": {
+            "title": "Account Name",
+            "type": "string"
+          },
+          "amount": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Amount",
+            "type": "string"
+          },
+          "category": {
+            "enum": [
+              "investment",
+              "fx"
+            ],
+            "title": "Category",
+            "type": "string"
+          },
+          "fees": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Fees",
+            "type": "string"
+          },
+          "instrument": {
+            "title": "Instrument",
+            "type": "string"
+          },
+          "instrument_id": {
+            "format": "uuid",
+            "title": "Instrument Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_id",
+          "account_name",
+          "instrument_id",
+          "instrument",
+          "category",
+          "amount",
+          "fees"
+        ],
+        "title": "IncomeGainOut",
+        "type": "object"
+      },
+      "IncomeOut": {
+        "description": "What came in over a range, in the report currency.",
+        "properties": {
+          "bucket": {
+            "enum": [
+              "day",
+              "week",
+              "month"
+            ],
+            "title": "Bucket",
+            "type": "string"
+          },
+          "categories": {
+            "items": {
+              "$ref": "#/components/schemas/IncomeCategoryOut"
+            },
+            "title": "Categories",
+            "type": "array"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "end": {
+            "format": "date",
+            "title": "End",
+            "type": "string"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/IncomeEntryOut"
+            },
+            "title": "Entries",
+            "type": "array"
+          },
+          "fees": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Fees",
+            "type": "string"
+          },
+          "gains": {
+            "items": {
+              "$ref": "#/components/schemas/IncomeGainOut"
+            },
+            "title": "Gains",
+            "type": "array"
+          },
+          "known_categories": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Known Categories",
+            "type": "array"
+          },
+          "missing_count": {
+            "title": "Missing Count",
+            "type": "integer"
+          },
+          "periods": {
+            "items": {
+              "$ref": "#/components/schemas/IncomePeriodOut"
+            },
+            "title": "Periods",
+            "type": "array"
+          },
+          "reconciliation": {
+            "$ref": "#/components/schemas/ReconciliationOut"
+          },
+          "start": {
+            "format": "date",
+            "title": "Start",
+            "type": "string"
+          },
+          "total": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Total",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "bucket",
+          "currency",
+          "total",
+          "missing_count",
+          "periods",
+          "categories",
+          "entries",
+          "known_categories",
+          "gains",
+          "fees",
+          "reconciliation"
+        ],
+        "title": "IncomeOut",
+        "type": "object"
+      },
+      "IncomePeriodOut": {
+        "properties": {
+          "by_category": {
+            "items": {
+              "$ref": "#/components/schemas/IncomeCategoryOut"
+            },
+            "title": "By Category",
+            "type": "array"
+          },
+          "start": {
+            "format": "date",
+            "title": "Start",
+            "type": "string"
+          },
+          "total": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Total",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "total",
+          "by_category"
+        ],
+        "title": "IncomePeriodOut",
+        "type": "object"
+      },
       "InstrumentCreate": {
         "properties": {
           "decimals": {
@@ -2961,7 +4415,9 @@
               "etoro_id",
               "trading212_ticker",
               "chain_contract",
-              "coingecko"
+              "coingecko",
+              "binance_asset",
+              "chain_native"
             ],
             "title": "Scheme",
             "type": "string"
@@ -3062,6 +4518,460 @@
         "title": "InstrumentUpdate",
         "type": "object"
       },
+      "InvestmentGroupOut": {
+        "properties": {
+          "cost": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Cost",
+            "type": "string"
+          },
+          "gain_since_bought": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Gain Since Bought",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "known_value": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Known Value",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "range_fees": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Range Fees",
+            "type": "string"
+          },
+          "range_gain": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Range Gain",
+            "type": "string"
+          },
+          "unknown_cost_count": {
+            "title": "Unknown Cost Count",
+            "type": "integer"
+          },
+          "value": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "cost",
+          "known_value",
+          "gain_since_bought",
+          "unknown_cost_count",
+          "range_gain",
+          "range_fees",
+          "key",
+          "name"
+        ],
+        "title": "InvestmentGroupOut",
+        "type": "object"
+      },
+      "InvestmentHoldingOut": {
+        "description": "A holding at the range's end: average cost, value, and the range's gain. Money gives\nits quantity and fx gain only.",
+        "properties": {
+          "account_id": {
+            "format": "uuid",
+            "title": "Account Id",
+            "type": "string"
+          },
+          "account_name": {
+            "title": "Account Name",
+            "type": "string"
+          },
+          "category": {
+            "enum": [
+              "investment",
+              "fx"
+            ],
+            "title": "Category",
+            "type": "string"
+          },
+          "cost": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost"
+          },
+          "gain_since_bought": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gain Since Bought"
+          },
+          "gain_since_bought_pct": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gain Since Bought Pct"
+          },
+          "instrument_id": {
+            "format": "uuid",
+            "title": "Instrument Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "fiat",
+              "equity",
+              "etf",
+              "fund",
+              "bond",
+              "crypto",
+              "option",
+              "cfd",
+              "other"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "quantity": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Quantity",
+            "type": "string"
+          },
+          "range_fees": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Range Fees",
+            "type": "string"
+          },
+          "range_gain": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Range Gain"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "missing_price",
+              "missing_fx"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          },
+          "unknown_quantity": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Unknown Quantity",
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "account_id",
+          "account_name",
+          "instrument_id",
+          "symbol",
+          "kind",
+          "quantity",
+          "cost",
+          "unknown_quantity",
+          "value",
+          "gain_since_bought",
+          "gain_since_bought_pct",
+          "range_gain",
+          "range_fees",
+          "category",
+          "status"
+        ],
+        "title": "InvestmentHoldingOut",
+        "type": "object"
+      },
+      "InvestmentSaleOut": {
+        "description": "A sale booked in the range, at average cost.",
+        "properties": {
+          "account_id": {
+            "format": "uuid",
+            "title": "Account Id",
+            "type": "string"
+          },
+          "account_name": {
+            "title": "Account Name",
+            "type": "string"
+          },
+          "booking_date": {
+            "format": "date",
+            "title": "Booking Date",
+            "type": "string"
+          },
+          "cost": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost"
+          },
+          "fees": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Fees",
+            "type": "string"
+          },
+          "instrument_id": {
+            "format": "uuid",
+            "title": "Instrument Id",
+            "type": "string"
+          },
+          "proceeds": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proceeds"
+          },
+          "quantity": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Quantity",
+            "type": "string"
+          },
+          "realised": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Realised"
+          },
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          },
+          "transaction_id": {
+            "format": "uuid",
+            "title": "Transaction Id",
+            "type": "string"
+          },
+          "unknown_share": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Unknown Share",
+            "type": "string"
+          }
+        },
+        "required": [
+          "transaction_id",
+          "booking_date",
+          "account_id",
+          "account_name",
+          "instrument_id",
+          "symbol",
+          "quantity",
+          "proceeds",
+          "cost",
+          "realised",
+          "fees",
+          "unknown_share"
+        ],
+        "title": "InvestmentSaleOut",
+        "type": "object"
+      },
+      "InvestmentTotalsOut": {
+        "description": "The holdings' figures added up. Value is all of it; cost, known value and since\nbought are the part of known cost, so known value less cost is since bought. Holdings\nwithout a value or a range gain are left out of those figures (missing_count).",
+        "properties": {
+          "cost": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Cost",
+            "type": "string"
+          },
+          "gain_since_bought": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Gain Since Bought",
+            "type": "string"
+          },
+          "known_value": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Known Value",
+            "type": "string"
+          },
+          "range_fees": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Range Fees",
+            "type": "string"
+          },
+          "range_gain": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Range Gain",
+            "type": "string"
+          },
+          "unknown_cost_count": {
+            "title": "Unknown Cost Count",
+            "type": "integer"
+          },
+          "value": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "cost",
+          "known_value",
+          "gain_since_bought",
+          "unknown_cost_count",
+          "range_gain",
+          "range_fees"
+        ],
+        "title": "InvestmentTotalsOut",
+        "type": "object"
+      },
+      "InvestmentsOut": {
+        "description": "The holdings, the sales and their sums over a range, in the report currency.",
+        "properties": {
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "end": {
+            "format": "date",
+            "title": "End",
+            "type": "string"
+          },
+          "group_by": {
+            "enum": [
+              "account",
+              "kind"
+            ],
+            "title": "Group By",
+            "type": "string"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/InvestmentGroupOut"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
+          "holdings": {
+            "items": {
+              "$ref": "#/components/schemas/InvestmentHoldingOut"
+            },
+            "title": "Holdings",
+            "type": "array"
+          },
+          "missing_count": {
+            "title": "Missing Count",
+            "type": "integer"
+          },
+          "sales": {
+            "items": {
+              "$ref": "#/components/schemas/InvestmentSaleOut"
+            },
+            "title": "Sales",
+            "type": "array"
+          },
+          "start": {
+            "format": "date",
+            "title": "Start",
+            "type": "string"
+          },
+          "total": {
+            "$ref": "#/components/schemas/InvestmentTotalsOut"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "currency",
+          "group_by",
+          "holdings",
+          "sales",
+          "groups",
+          "total",
+          "missing_count"
+        ],
+        "title": "InvestmentsOut",
+        "type": "object"
+      },
+      "JSONValue": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "integer"
+          },
+          {
+            "type": "string"
+          },
+          {
+            "items": {
+              "$ref": "#/components/schemas/JSONValue"
+            },
+            "type": "array"
+          },
+          {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JSONValue"
+            },
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "MainAccountUpdate": {
         "properties": {
           "main_account_id": {
@@ -3142,6 +5052,9 @@
       "OfxProfileConfig": {
         "additionalProperties": false,
         "properties": {
+          "card_payment_types": {
+            "$ref": "#/components/schemas/CardTypes"
+          },
           "card_types": {
             "$ref": "#/components/schemas/CardTypes"
           },
@@ -3248,6 +5161,9 @@
       "PdfProfileConfig": {
         "additionalProperties": false,
         "properties": {
+          "card_payment_types": {
+            "$ref": "#/components/schemas/CardTypes"
+          },
           "card_types": {
             "$ref": "#/components/schemas/CardTypes"
           },
@@ -3286,6 +5202,11 @@
         ],
         "title": "PdfProfileConfig",
         "type": "object"
+      },
+      "PeriodPattern": {
+        "maxLength": 500,
+        "minLength": 1,
+        "type": "string"
       },
       "PostingCreate": {
         "properties": {
@@ -3536,6 +5457,9 @@
               "thousands_separator": ","
             }
           },
+          "card_payment_types": {
+            "$ref": "#/components/schemas/CardTypes"
+          },
           "card_types": {
             "$ref": "#/components/schemas/CardTypes"
           },
@@ -3571,6 +5495,39 @@
           "date_format"
         ],
         "title": "QifProfileConfig",
+        "type": "object"
+      },
+      "ReconciliationOut": {
+        "description": "What else explains net worth's change over the range: net worth's change is income\nless spending, plus moved in kind, coins spent on non-trade fees and unexplained, less\nnot spending, plus what a missing price or rate leaves out (investment returns \u00a74.6).",
+        "properties": {
+          "moved_in_kind": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Moved In Kind",
+            "type": "string"
+          },
+          "non_trade_coin_fees": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Non Trade Coin Fees",
+            "type": "string"
+          },
+          "not_spending": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Not Spending",
+            "type": "string"
+          },
+          "unexplained": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Unexplained",
+            "type": "string"
+          }
+        },
+        "required": [
+          "moved_in_kind",
+          "non_trade_coin_fees",
+          "unexplained",
+          "not_spending"
+        ],
+        "title": "ReconciliationOut",
         "type": "object"
       },
       "ReviewOut": {
@@ -3804,11 +5761,291 @@
         "title": "SnapshotOut",
         "type": "object"
       },
+      "SpendingCategoryOut": {
+        "properties": {
+          "amount": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Amount",
+            "type": "string"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          }
+        },
+        "required": [
+          "category",
+          "amount"
+        ],
+        "title": "SpendingCategoryOut",
+        "type": "object"
+      },
+      "SpendingEntryOut": {
+        "description": "The spending flows of one transaction in one instrument, added up: what went out is\npositive, a refund negative.",
+        "properties": {
+          "account_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Id"
+          },
+          "account_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Name"
+          },
+          "amount": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount"
+          },
+          "booking_date": {
+            "format": "date",
+            "title": "Booking Date",
+            "type": "string"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "counterparty_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Counterparty Name"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "hidden_account_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hidden Account Name"
+          },
+          "instrument": {
+            "title": "Instrument",
+            "type": "string"
+          },
+          "owner_category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Category"
+          },
+          "quantity": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Quantity",
+            "type": "string"
+          },
+          "refund": {
+            "title": "Refund",
+            "type": "boolean"
+          },
+          "source_category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Category"
+          },
+          "transaction_id": {
+            "format": "uuid",
+            "title": "Transaction Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "transaction_id",
+          "booking_date",
+          "account_id",
+          "account_name",
+          "description",
+          "counterparty_name",
+          "quantity",
+          "instrument",
+          "amount",
+          "source_category",
+          "owner_category",
+          "category",
+          "refund",
+          "hidden_account_name"
+        ],
+        "title": "SpendingEntryOut",
+        "type": "object"
+      },
+      "SpendingOut": {
+        "description": "What went out over a range, in the report currency.",
+        "properties": {
+          "bucket": {
+            "enum": [
+              "day",
+              "week",
+              "month"
+            ],
+            "title": "Bucket",
+            "type": "string"
+          },
+          "categories": {
+            "items": {
+              "$ref": "#/components/schemas/SpendingCategoryOut"
+            },
+            "title": "Categories",
+            "type": "array"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "end": {
+            "format": "date",
+            "title": "End",
+            "type": "string"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/SpendingEntryOut"
+            },
+            "title": "Entries",
+            "type": "array"
+          },
+          "known_categories": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Known Categories",
+            "type": "array"
+          },
+          "missing_count": {
+            "title": "Missing Count",
+            "type": "integer"
+          },
+          "periods": {
+            "items": {
+              "$ref": "#/components/schemas/SpendingPeriodOut"
+            },
+            "title": "Periods",
+            "type": "array"
+          },
+          "start": {
+            "format": "date",
+            "title": "Start",
+            "type": "string"
+          },
+          "total": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Total",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "bucket",
+          "currency",
+          "total",
+          "missing_count",
+          "periods",
+          "categories",
+          "entries",
+          "known_categories"
+        ],
+        "title": "SpendingOut",
+        "type": "object"
+      },
+      "SpendingPeriodOut": {
+        "properties": {
+          "by_category": {
+            "items": {
+              "$ref": "#/components/schemas/SpendingCategoryOut"
+            },
+            "title": "By Category",
+            "type": "array"
+          },
+          "start": {
+            "format": "date",
+            "title": "Start",
+            "type": "string"
+          },
+          "total": {
+            "pattern": "^-?[0-9]{1,40}(\\.[0-9]{1,40})?$",
+            "title": "Total",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "total",
+          "by_category"
+        ],
+        "title": "SpendingPeriodOut",
+        "type": "object"
+      },
       "SuggestionOut": {
         "properties": {
           "account_number": {
-            "title": "Account Number",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Number"
           },
           "identifier_id": {
             "format": "uuid",
@@ -3818,6 +6055,14 @@
           "incoming": {
             "title": "Incoming",
             "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "uk_bank_account",
+              "chain_address"
+            ],
+            "title": "Kind",
+            "type": "string"
           },
           "latest": {
             "format": "date",
@@ -3836,12 +6081,25 @@
             "type": "integer"
           },
           "sort_code": {
-            "title": "Sort Code",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sort Code"
+          },
+          "value": {
+            "title": "Value",
             "type": "string"
           }
         },
         "required": [
           "identifier_id",
+          "kind",
+          "value",
           "sort_code",
           "account_number",
           "names",
@@ -3957,6 +6215,38 @@
         "title": "Trading212UploadOut",
         "type": "object"
       },
+      "TransactionCategoriesUpdate": {
+        "description": "Set the owner's category on transactions, or clear it with null.",
+        "properties": {
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "transaction_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Transaction Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "transaction_ids",
+          "category"
+        ],
+        "title": "TransactionCategoriesUpdate",
+        "type": "object"
+      },
       "TransactionCreate": {
         "properties": {
           "booking_date": {
@@ -4004,6 +6294,40 @@
             "title": "Booking Date",
             "type": "string"
           },
+          "cancels_transaction_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cancels Transaction Id"
+          },
+          "card_lifecycle_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Card Lifecycle Id"
+          },
+          "card_reversal": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Card Reversal"
+          },
           "description": {
             "title": "Description",
             "type": "string"
@@ -4035,6 +6359,10 @@
             "title": "Postings",
             "type": "array"
           },
+          "refund": {
+            "title": "Refund",
+            "type": "boolean"
+          },
           "status": {
             "enum": [
               "pending",
@@ -4054,7 +6382,11 @@
           "description",
           "status",
           "origin",
-          "postings"
+          "postings",
+          "cancels_transaction_id",
+          "refund",
+          "card_lifecycle_id",
+          "card_reversal"
         ],
         "title": "TransactionOut",
         "type": "object"
@@ -4163,7 +6495,8 @@
               {
                 "enum": [
                   "several_candidates",
-                  "amount_differs"
+                  "amount_differs",
+                  "not_listed_in_full"
                 ],
                 "type": "string"
               },
@@ -4342,6 +6675,130 @@
           }
         },
         "summary": "Create Monzo Connection",
+        "tags": [
+          "connections"
+        ]
+      }
+    },
+    "/api/v1/connections/binance": {
+      "post": {
+        "operationId": "create_binance_connection",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BinanceConnectionCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Binance Connection",
+        "tags": [
+          "connections"
+        ]
+      }
+    },
+    "/api/v1/connections/bitcoin": {
+      "post": {
+        "operationId": "create_bitcoin_connection",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BitcoinWalletCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Bitcoin Connection",
+        "tags": [
+          "connections"
+        ]
+      }
+    },
+    "/api/v1/connections/bitcoin/preview": {
+      "post": {
+        "description": "The wallet's first receiving address, to compare with the wallet's own before saving.\nDerived here, stored nowhere, asked of no server.",
+        "operationId": "preview_bitcoin_wallet",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BitcoinPreviewIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BitcoinPreviewOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Bitcoin Wallet",
         "tags": [
           "connections"
         ]
@@ -4569,6 +7026,114 @@
           }
         },
         "summary": "Authorize Connection",
+        "tags": [
+          "connections"
+        ]
+      }
+    },
+    "/api/v1/connections/{connection_id}/binance": {
+      "put": {
+        "description": "Replace the key (a new one after the old was rejected). It must belong to the account\nalready connected. It is also how a disabled connection is brought back (adding the account\nagain is refused as a duplicate): the ledger, cursors and config are kept. Only a\nconnection disabled when the update began is brought back: a disable made while the key\nwas checked stands.",
+        "operationId": "update_binance_connection",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "connection_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Connection Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BinanceConnectionUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Binance Connection",
+        "tags": [
+          "connections"
+        ]
+      }
+    },
+    "/api/v1/connections/{connection_id}/bitcoin/gaps": {
+      "patch": {
+        "description": "Replace the wallet's gap limits (design 5.1, 6: raise one when the balance is lower than\nthe wallet's own), and sync at once with them, the six-hour wait aside.",
+        "operationId": "update_bitcoin_gaps",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "connection_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Connection Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BitcoinGapsUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Bitcoin Gaps",
         "tags": [
           "connections"
         ]
@@ -5089,6 +7654,32 @@
         ]
       }
     },
+    "/api/v1/finance/account-types": {
+      "get": {
+        "description": "The account types the owner can pick: where an account's data comes from and how it\nposts. Only a type with no API creates an account here; one with an API is connected.",
+        "operationId": "list_account_types",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AccountTypeOut"
+                  },
+                  "title": "Response List Account Types",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Account Types",
+        "tags": [
+          "finance"
+        ]
+      }
+    },
     "/api/v1/finance/accounts": {
       "get": {
         "operationId": "list_accounts",
@@ -5195,8 +7786,51 @@
         ]
       }
     },
+    "/api/v1/finance/accounts/identifiers/holders": {
+      "post": {
+        "description": "Register the own accounts an identifier pays into, replacing the ones it had; none\nremoves them. A UK bank account several of your accounts are paid through (a platform's\nclient money account) must be registered to no account. Every record naming it is\nmatched again.",
+        "operationId": "register_identifier_holders",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IdentifierHoldersRegister"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentifierOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Register Identifier Holders",
+        "tags": [
+          "finance"
+        ]
+      }
+    },
     "/api/v1/finance/accounts/{account_id}": {
       "patch": {
+        "description": "Rename the account, set its type, or both, in one command: if either is refused,\nneither happens. Setting or clearing the type needs an account that can take imports (a\nconnector owns a connected account's); a type must have no API and agree with the\naccount's shape. type_key null clears it.",
         "operationId": "rename_account",
         "parameters": [
           {
@@ -5556,6 +8190,60 @@
         ]
       }
     },
+    "/api/v1/finance/accounts/{account_id}/reporting": {
+      "post": {
+        "description": "Leave the account out of net worth, holdings and cash flow, or put it back.",
+        "operationId": "set_account_reporting",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Account Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountReportingUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Set Account Reporting",
+        "tags": [
+          "finance"
+        ]
+      }
+    },
     "/api/v1/finance/accounts/{account_id}/snapshots": {
       "post": {
         "operationId": "record_snapshot",
@@ -5609,6 +8297,105 @@
         ]
       }
     },
+    "/api/v1/finance/cash-flow": {
+      "get": {
+        "description": "Income and spending by period, category and payee in the currency (an ISO 4217 code;\nthe reporting currency by default), without the accounts left out of reports; defaults\nto the 365 days up to and including today. Income includes the holdings' gains, and the\nreconciliation gives what else explains net worth's change. A day bucket covers at most\n366 days.",
+        "operationId": "get_cash_flow",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Start"
+            }
+          },
+          {
+            "in": "query",
+            "name": "end",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "End"
+            }
+          },
+          {
+            "in": "query",
+            "name": "bucket",
+            "required": false,
+            "schema": {
+              "default": "month",
+              "enum": [
+                "day",
+                "week",
+                "month"
+              ],
+              "title": "Bucket",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "currency",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Currency"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashFlowOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Cash Flow",
+        "tags": [
+          "finance"
+        ]
+      }
+    },
     "/api/v1/finance/fx-rates": {
       "post": {
         "operationId": "record_fx_rate",
@@ -5645,7 +8432,7 @@
     },
     "/api/v1/finance/holdings": {
       "get": {
-        "description": "Holdings valued in the reporting currency; the date defaults to today.",
+        "description": "Holdings valued in the currency (an ISO 4217 code; the reporting currency by default),\nwithout the accounts left out of reports unless `all_accounts`; the date defaults to\ntoday.",
         "operationId": "get_holdings",
         "parameters": [
           {
@@ -5663,6 +8450,32 @@
                 }
               ],
               "title": "Date"
+            }
+          },
+          {
+            "in": "query",
+            "name": "all_accounts",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "All Accounts",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "currency",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Currency"
             }
           }
         ],
@@ -6078,6 +8891,138 @@
         ]
       }
     },
+    "/api/v1/finance/income": {
+      "get": {
+        "description": "What came in by period, category and entry in the currency (an ISO 4217 code; the\nreporting currency by default), without the accounts left out of reports; defaults to\nthe 365 days up to and including today. The total includes the holdings' gains, listed\napart from the entries. `category` narrows the entries and gains only (\"uncategorised\"\nfor none, \"investment\" or \"fx\" for the gains). A day bucket covers at most 366 days.",
+        "operationId": "get_income",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Start"
+            }
+          },
+          {
+            "in": "query",
+            "name": "end",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "End"
+            }
+          },
+          {
+            "in": "query",
+            "name": "bucket",
+            "required": false,
+            "schema": {
+              "default": "month",
+              "enum": [
+                "day",
+                "week",
+                "month"
+              ],
+              "title": "Bucket",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "account_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Account Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "category",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Category"
+            }
+          },
+          {
+            "in": "query",
+            "name": "currency",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Currency"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IncomeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Income",
+        "tags": [
+          "finance"
+        ]
+      }
+    },
     "/api/v1/finance/instruments": {
       "get": {
         "operationId": "list_instruments",
@@ -6217,9 +9162,107 @@
         ]
       }
     },
+    "/api/v1/finance/investments": {
+      "get": {
+        "description": "Each holding's quantity, average cost, value, gain since bought and the range's gain\nand fees, grouped by account or instrument kind, and every sale in the range, in the\ncurrency (an ISO 4217 code; the reporting currency by default), without the accounts\nleft out of reports; defaults to the 365 days up to and including today. Accounts in\nsnapshots mode are not listed.",
+        "operationId": "get_investments",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Start"
+            }
+          },
+          {
+            "in": "query",
+            "name": "end",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "End"
+            }
+          },
+          {
+            "in": "query",
+            "name": "currency",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Currency"
+            }
+          },
+          {
+            "in": "query",
+            "name": "group_by",
+            "required": false,
+            "schema": {
+              "default": "account",
+              "enum": [
+                "account",
+                "kind"
+              ],
+              "title": "Group By",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvestmentsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Investments",
+        "tags": [
+          "finance"
+        ]
+      }
+    },
     "/api/v1/finance/net-worth": {
       "get": {
-        "description": "Daily net worth; defaults to the 365 days up to and including today.",
+        "description": "Daily net worth in the currency (an ISO 4217 code; the reporting currency by default),\nwithout the accounts left out of reports; defaults to the 365 days up to and including\ntoday. With `opening`, the close of the day before the range comes first, from the same\nreading of the ledger (a range's change counts from it); the range alone is bounded.",
         "operationId": "get_net_worth",
         "parameters": [
           {
@@ -6254,6 +9297,32 @@
                 }
               ],
               "title": "End"
+            }
+          },
+          {
+            "in": "query",
+            "name": "currency",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Currency"
+            }
+          },
+          {
+            "in": "query",
+            "name": "opening",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Opening",
+              "type": "boolean"
             }
           }
         ],
@@ -6378,6 +9447,173 @@
           }
         },
         "summary": "Update Finance Settings",
+        "tags": [
+          "finance"
+        ]
+      }
+    },
+    "/api/v1/finance/spending": {
+      "get": {
+        "description": "What went out by period, category and entry in the currency (an ISO 4217 code; the\nreporting currency by default), without the accounts left out of reports; defaults to\nthe 365 days up to and including today. `category` narrows the entries only\n(\"uncategorised\" for none).",
+        "operationId": "get_spending",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Start"
+            }
+          },
+          {
+            "in": "query",
+            "name": "end",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "End"
+            }
+          },
+          {
+            "in": "query",
+            "name": "bucket",
+            "required": false,
+            "schema": {
+              "default": "month",
+              "enum": [
+                "day",
+                "week",
+                "month"
+              ],
+              "title": "Bucket",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "account_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Account Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "category",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Category"
+            }
+          },
+          {
+            "in": "query",
+            "name": "currency",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Currency"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpendingOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Spending",
+        "tags": [
+          "finance"
+        ]
+      }
+    },
+    "/api/v1/finance/transaction-categories": {
+      "put": {
+        "description": "Set the owner's category on the transactions, or clear it with null. All or nothing.",
+        "operationId": "set_transaction_categories",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransactionCategoriesUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Set Transaction Categories",
         "tags": [
           "finance"
         ]
@@ -6572,7 +9808,7 @@
     },
     "/api/v1/finance/transfer-suggestions": {
       "get": {
-        "description": "Bank accounts that own records name and that are neither registered nor dismissed,\nmost named first (registering one is add_account_identifier); then card merchants on a\nconnected platform's domain (kind card_merchant; registering one is\nregister_card_merchant).",
+        "description": "Bank accounts and chain addresses that own records name and that are neither\nregistered nor dismissed, most named first (registering one is add_account_identifier);\nthen card merchants on a connected platform's domain (kind card_merchant; registering\none is register_card_merchant).",
         "operationId": "list_transfer_suggestions",
         "responses": {
           "200": {

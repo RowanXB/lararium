@@ -26,6 +26,7 @@ from lararium.core.connections import (
 )
 from lararium.core.connectors import SyncContext
 from lararium.modules.finance.accounts import create_account
+from lararium.modules.finance.cashflow import cash_flow
 from lararium.modules.finance.errors import FinanceValidationError
 from lararium.modules.finance.etoro import sync as etoro_sync
 from lararium.modules.finance.etoro.fields import ENDPOINTS
@@ -52,9 +53,11 @@ from lararium.modules.finance.ledger import (
 from lararium.modules.finance.pricing import record_price
 from lararium.modules.finance.readonly_http import loads_decimal, record_json
 from lararium.modules.finance.report_sightings import record_sighting
+from lararium.modules.finance.snapshots import record_snapshot
 from lararium.modules.finance.system_accounts import system_account_ids
 from lararium.modules.finance.transfers import heal_transfers, list_transfers, transfer_contra
 from lararium.modules.finance.transfers.contra import eligible_records
+from lararium.modules.finance.valuation import net_worth_series
 from tests.finance.trading212.fixtures import isin
 
 from .fixtures import (
@@ -151,6 +154,7 @@ class Ledger:
 
     async def context(self, sync_id: uuid.UUID | None = None) -> SyncContext:
         return SyncContext(
+            esplora_url="https://esplora.test/api",
             command=CommandContext(self.session, CONNECTOR, uuid.uuid4()),
             connection=await get_connection(self.session, self.connection.id),
             sync_id=sync_id or uuid.uuid4(),
@@ -666,6 +670,174 @@ async def test_prices_from_candles_and_current_rate(session, ledger) -> None:
     assert await session.scalar(text("select count(*) from finance.fx_rates")) == 0
 
 
+def _stamped(day: date, close: str) -> dict[str, Any]:
+    """A daily candle of `day` as eToro stamps it: midnight in Israel (UTC+2), 22:00 UTC the
+    evening before."""
+    evening = day - timedelta(days=1)
+    return {**candle_item(day, close), "time": f"{evening.isoformat()}T22:00:00Z"}
+
+
+async def _price_days(session) -> list[tuple[date, Decimal]]:
+    rows = await _rows(
+        session,
+        "select as_of_date, price from finance.prices where source = 'etoro' order by as_of_date",
+    )
+    return [(r.as_of_date, r.price) for r in rows]
+
+
+async def test_a_candle_stamped_the_evening_before_prices_its_day(session, ledger) -> None:
+    day = NOW.date()
+    monday = day - timedelta(days=1)
+    await ledger.normalize(
+        *_ledger_entries(),
+        ("candles", _stamped(monday, "124.10")),
+        # Today's candle wins over today's current rate, though stamped yesterday in UTC.
+        ("candles", _stamped(day, "125.00")),
+    )
+    assert await _price_days(session) == [(monday, Decimal("124.10")), (day, Decimal("125.00"))]
+    # Summer time (UTC+3) stamps it at 21:00 UTC: the same day.
+    summer = {**candle_item(day, "125.50"), "time": f"{monday.isoformat()}T21:00:00Z"}
+    await ledger.normalize(("candles", summer), now=NOW + timedelta(hours=1))
+    assert await _price_days(session) == [(monday, Decimal("124.10")), (day, Decimal("125.50"))]
+    # A later current rate does not replace the stored candle's day.
+    await ledger.normalize(*_ledger_entries(), now=NOW + timedelta(hours=2))
+    assert await _price_days(session) == [(monday, Decimal("124.10")), (day, Decimal("125.50"))]
+
+
+async def test_a_candle_without_a_close_leaves_the_day_its_current_rate(session, ledger) -> None:
+    """eToro's candle fields are nullable: one without a close prices nothing, so the day's
+    current rate stands."""
+    day = NOW.date()
+    await ledger.normalize(*_ledger_entries(), ("candles", {**_stamped(day, "1"), "close": None}))
+    assert await _price_days(session) == [(day, Decimal("126.5"))]
+    await ledger.replay()
+    assert await _price_days(session) == [(day, Decimal("126.5"))]
+
+
+async def test_a_replay_leaves_no_misdated_candle_price(session, ledger) -> None:
+    monday = NOW.date() - timedelta(days=1)
+    sunday = monday - timedelta(days=1)
+    await ledger.normalize(*_ledger_entries(), ("candles", _stamped(monday, "124.10")))
+    # What the previous version wrote: Monday's candle priced on its UTC date, a Sunday.
+    instrument, quote = (
+        await session.execute(
+            text("select instrument_id, quote_instrument_id from finance.prices limit 1")
+        )
+    ).one()
+    await session.execute(
+        text(
+            "insert into finance.prices (instrument_id, quote_instrument_id, price, as_of_date,"
+            " source) values (:i, :q, 124.10, :d, 'etoro')"
+        ),
+        {"i": instrument, "q": quote, "d": sunday},
+    )
+    # Another source's price of that day is not the connector's to remove.
+    await session.execute(
+        text(
+            "insert into finance.prices (instrument_id, quote_instrument_id, price, as_of_date,"
+            " source) values (:i, :q, 124.00, :d, 'manual')"
+        ),
+        {"i": instrument, "q": quote, "d": sunday},
+    )
+    # Nor is a price in a currency the replay does not price (it cannot tell those apart).
+    gbp = await session.scalar(
+        text("select id from finance.instruments where symbol = 'GBP' and kind = 'fiat'")
+    )
+    await session.execute(
+        text(
+            "insert into finance.prices (instrument_id, quote_instrument_id, price, as_of_date,"
+            " source) values (:i, :q, 98.00, :d, 'etoro')"
+        ),
+        {"i": instrument, "q": gbp, "d": sunday},
+    )
+    await ledger.replay()
+    assert await _price_days(session) == [
+        (sunday, Decimal("98.00")),
+        (monday, Decimal("124.10")),
+        (NOW.date(), Decimal("126.5")),
+    ]
+    assert (
+        await session.scalar(text("select count(*) from finance.prices where source = 'manual'"))
+        == 1
+    )
+
+
+async def test_a_replay_leaves_no_misdated_price_of_a_candle_revised_since(session, ledger) -> None:
+    """Today's candle keeps its open time while its close moves: the misdated price an
+    earlier version filed from an earlier close of it is removed too."""
+    monday = NOW.date() - timedelta(days=1)
+    sunday = monday - timedelta(days=1)
+    await ledger.normalize(*_ledger_entries(), ("candles", _stamped(monday, "124.10")))
+    instrument, quote = (
+        await session.execute(
+            text("select instrument_id, quote_instrument_id from finance.prices limit 1")
+        )
+    ).one()
+    await session.execute(
+        text(
+            "insert into finance.prices (instrument_id, quote_instrument_id, price, as_of_date,"
+            " source) values (:i, :q, 124.10, :d, 'etoro')"
+        ),
+        {"i": instrument, "q": quote, "d": sunday},
+    )
+    # The upgrade's first sync fetches the same candle with a later close.
+    await update_config(
+        CommandContext(session, CONNECTOR, uuid.uuid4()),
+        ledger.connection.id,
+        {"normalizer_version": "etoro-norm-0"},
+    )
+    await ledger.normalize(("candles", _stamped(monday, "125.00")), now=NOW + timedelta(hours=1))
+    days = await _price_days(session)
+    assert sunday not in [d for d, _ in days]
+    assert (monday, Decimal("125.00")) in days
+
+
+async def test_a_replay_keeps_a_day_another_etoro_connection_gives(session, run, ledger) -> None:
+    monday = NOW.date() - timedelta(days=1)
+    sunday = monday - timedelta(days=1)
+    await ledger.normalize(*_ledger_entries(), ("candles", _stamped(monday, "124.10")))
+    instrument, quote = (
+        await session.execute(
+            text("select instrument_id, quote_instrument_id from finance.prices limit 1")
+        )
+    ).one()
+    await session.execute(
+        text(
+            "insert into finance.prices (instrument_id, quote_instrument_id, price, as_of_date,"
+            " source) values (:i, :q, 123.90, :d, 'etoro')"
+        ),
+        {"i": instrument, "q": quote, "d": sunday},
+    )
+    # Another eToro connection holds the instrument's candle of that Sunday: prices name no
+    # connection, so the replay cannot tell the price is not that one's.
+    other = Ledger(session, await _connection(run))
+    await other.normalize(("candles", _stamped(sunday, "123.90")))
+    await ledger.replay()
+    assert (sunday, Decimal("123.90")) in await _price_days(session)
+
+
+async def test_a_replay_keeps_a_misdated_day_rewritten_since(session, run, ledger) -> None:
+    """Only the value the previous version filed there is removed: a price written on that
+    day since (another eToro connection's, whose rows are pruned now) is kept."""
+    monday = NOW.date() - timedelta(days=1)
+    sunday = monday - timedelta(days=1)
+    await ledger.normalize(*_ledger_entries(), ("candles", _stamped(monday, "124.10")))
+    instrument, quote = (
+        await session.execute(
+            text("select instrument_id, quote_instrument_id from finance.prices limit 1")
+        )
+    ).one()
+    await session.execute(
+        text(
+            "insert into finance.prices (instrument_id, quote_instrument_id, price, as_of_date,"
+            " source) values (:i, :q, 123.70, :d, 'etoro')"
+        ),
+        {"i": instrument, "q": quote, "d": sunday},
+    )
+    await ledger.replay()
+    assert (sunday, Decimal("123.70")) in await _price_days(session)
+
+
 # eToro Money (design §5.7, §5.12) -------------------------------------------------------------
 
 
@@ -721,20 +893,84 @@ async def test_internal_transfer_names_trading(session, ledger) -> None:
     assert tx.bank_transfer is False
 
 
-async def test_internal_transfer_with_moneyfarm_or_unknown(session, ledger) -> None:
-    moneyfarm = cash_item("80000031", "70.00") | {
-        "counterparty": {"name": "MoneyFarm Stocks ISA", "type": "internal_account"}
-    }
+async def test_internal_transfer_with_unknown_stays_on_unassigned(session, ledger) -> None:
     unknown = cash_item("80000032", "5.00") | {
         "counterparty": {"name": "Somewhere Else", "type": "internal_account"}
     }
-    report = await ledger.normalize(
-        BALANCES, ("cash_transactions", moneyfarm), ("cash_transactions", unknown)
-    )
-    for key in ("cash:80000031", "cash:80000032"):
-        assert (await _postings(session, key))[1][0] == "Unassigned"
-        assert (await _transaction(session, key)).counterparty_identifier_id is None
+    report = await ledger.normalize(BALANCES, ("cash_transactions", unknown))
+    assert (await _postings(session, "cash:80000032"))[1][0] == "Unassigned"
+    assert (await _transaction(session, "cash:80000032")).counterparty_identifier_id is None
     assert report.flagged == {"an internal transfer names no account Lararium knows"}
+
+
+def _to_moneyfarm(item_id: str, amount: str, direction: str) -> dict[str, Any]:
+    return cash_item(item_id, amount) | {
+        "direction": direction,
+        "counterparty": {"name": "MoneyFarm Stocks ISA", "type": "internal_account"},
+    }
+
+
+async def test_moneyfarm_transfer_posts_on_moneyfarm(session, run, ledger) -> None:
+    await ledger.normalize(
+        BALANCES,
+        ("cash_transactions", _to_moneyfarm("80000031", "500.00", "debit")),
+        ("cash_transactions", _to_moneyfarm("80000033", "120.00", "credit")),
+    )
+    assert await _postings(session, "cash:80000031") == [
+        (MONEY, "GBP", Decimal("-500.00"), None, None, None, None, False),
+        ("MoneyFarm ISA", "GBP", Decimal("500.00"), None, None, None, None, False),
+    ]
+    # A transfer from MoneyFarm posts in reverse.
+    assert await _postings(session, "cash:80000033") == [
+        (MONEY, "GBP", Decimal("120.00"), None, None, None, None, False),
+        ("MoneyFarm ISA", "GBP", Decimal("-120.00"), None, None, None, None, False),
+    ]
+    report = await ledger.again()
+    assert report.flagged == set()
+    # Both sides are the owner's: no spending or income, and net worth does not move once
+    # MoneyFarm's snapshot (which rules its value) shows the £500 and £120 net arrival.
+    farm = (
+        await session.execute(text("select id from finance.accounts where name = 'MoneyFarm ISA'"))
+    ).scalar_one()
+    gbp = await get_currency(session, "GBP")
+    await record_snapshot(
+        CommandContext(session, CONNECTOR, uuid.uuid4()),
+        account_id=farm,
+        instrument_id=gbp.id,
+        quantity=Decimal("380.00"),
+        as_of=datetime(2026, 6, 1, 23, 0, tzinfo=UTC),
+        as_of_date=date(2026, 6, 1),
+    )
+    flow = await cash_flow(session, date(2026, 6, 1), date(2026, 6, 1))
+    assert (flow.spending, flow.income) == (0, 0)
+    series = await net_worth_series(session, date(2026, 5, 31), date(2026, 6, 1))
+    assert [point.value for point in series] == [Decimal(0), Decimal(0)]
+
+
+async def test_moneyfarm_transfer_without_account_flagged(session, ledger) -> None:
+    balances = balances_body()
+    balances["balances"] = [b for b in balances["balances"] if b["accountType"] != "MoneyFarm"]
+    item = _to_moneyfarm("80000034", "70.00", "debit")
+    report = await ledger.normalize(("balances", balances), ("cash_transactions", item))
+    assert (await _postings(session, "cash:80000034"))[1][0] == "Unassigned"
+    assert report.flagged == {"an internal transfer names no account Lararium knows"}
+
+
+async def test_normalizer_version_replays(session, ledger) -> None:
+    item = _to_moneyfarm("80000035", "60.00", "debit")
+    # Posted by the version before this one: the balances did not yet list MoneyFarm.
+    without = balances_body()
+    without["balances"] = [b for b in without["balances"] if b["accountType"] != "MoneyFarm"]
+    await ledger.normalize(("balances", without), ("cash_transactions", item))
+    assert (await _postings(session, "cash:80000035"))[1][0] == "Unassigned"
+    await ledger.normalize(BALANCES)
+    await update_config(
+        CommandContext(session, CONNECTOR, uuid.uuid4()),
+        ledger.connection.id,
+        {"normalizer_version": "etoro-norm-6"},
+    )
+    await normalize(await ledger.context(), [])
+    assert (await _postings(session, "cash:80000035"))[1][0] == "MoneyFarm ISA"
 
 
 async def test_pending_cash_row_not_posted(session, ledger) -> None:
@@ -769,6 +1005,52 @@ async def test_card_payment_against_unassigned(session, ledger) -> None:
         (MONEY, "GBP", Decimal("-9.99"), None, None, None, None, False),
         ("Unassigned", "GBP", Decimal("9.99"), None, None, None, None, False),
     ]
+
+
+async def _refund_flag(session, external_id: str) -> bool:
+    return (
+        await session.execute(
+            text("select refund from finance.transactions where external_id = :e"),
+            {"e": external_id},
+        )
+    ).scalar_one()
+
+
+def _card_item(item_id: str, subtype: str, direction: str) -> dict[str, Any]:
+    return cash_item(item_id, "9.99") | {
+        "transactionType": "card",
+        "transactionSubtype": subtype,
+        "direction": direction,
+        "counterparty": {"name": "Synthetic Cafe", "type": "merchant"},
+        "internalTransferTransactionDetails": None,
+        "cardTransactionDetails": {"cardId": "c1", "merchantName": "Synthetic Cafe"},
+    }
+
+
+async def test_a_card_refund_is_marked_a_refund(session, ledger) -> None:
+    refund = _card_item("80000052", "refund", "credit")
+    report = await ledger.normalize(BALANCES, ("cash_transactions", refund))
+    assert await _postings(session, "cash:80000052") == [
+        (MONEY, "GBP", Decimal("9.99"), None, None, None, None, False),
+        ("Unassigned", "GBP", Decimal("-9.99"), None, None, None, None, False),
+    ]
+    assert await _refund_flag(session, "cash:80000052") is True
+    assert report.flagged == set()
+
+
+async def test_a_card_credit_of_another_subtype_is_no_refund_and_is_flagged(
+    session, ledger
+) -> None:
+    credit = _card_item("80000053", "paymentReceived", "credit")
+    report = await ledger.normalize(BALANCES, ("cash_transactions", credit))
+    assert await _refund_flag(session, "cash:80000053") is False
+    assert report.flagged == {"cash_transactions.transactionSubtype=paymentReceived"}
+
+
+async def test_a_card_payment_is_no_refund(session, ledger) -> None:
+    payment = _card_item("80000054", "cardPayment", "debit")
+    await ledger.normalize(BALANCES, ("cash_transactions", payment))
+    assert await _refund_flag(session, "cash:80000054") is False
 
 
 # Balance history and the eToro Money opening (design §5.5, §5.8) ------------------------------
@@ -846,6 +1128,126 @@ async def test_balance_history_snapshots_and_money_opening(session, ledger) -> N
     assert await _postings(session, key) == []
 
 
+async def test_balance_history_accepts_reordered_accounts(session, ledger) -> None:
+    day = NOW.date() - timedelta(days=1)
+    cash = (CASH_ACCOUNT, "Cash", "GBP", "350.00")
+    trading = (TRADING_ACCOUNT, "Trading", "USD", "5")
+    linked_snapshots = (
+        "select a.name, s.quantity, s.id from finance.etoro_balance_account_snapshots e"
+        " join finance.balance_snapshots s"
+        " on s.id = e.snapshot_id and s.account_id = e.finance_account_id"
+        " join finance.accounts a on a.id = s.account_id"
+        " where e.connection_id = :c and e.snapshot_date = :day order by e.item_index"
+    )
+    params = {"c": ledger.connection.id, "day": day}
+
+    await ledger.normalize(BALANCES, ("balance_history", history_body([(day, [cash, trading])])))
+    before = await _rows(session, linked_snapshots, **params)
+    assert [(row.name, row.quantity) for row in before] == [
+        (MONEY, Decimal("350.00")),
+        (TRADING, Decimal(5)),
+    ]
+
+    reordered = ("balance_history", history_body([(day, [trading, cash])]))
+    for hours in (1, 2):
+        await ledger.normalize(BALANCES, reordered, now=NOW + timedelta(hours=hours))
+        assert await _rows(session, linked_snapshots, **params) == before[::-1]
+
+    [count] = await _rows(
+        session,
+        "select count(*) from finance.balance_snapshots"
+        " where kind = 'reported' and as_of_date = :day",
+        day=day,
+    )
+    assert count[0] == 2
+
+
+async def _linked(session, ledger, table: str) -> list[Any]:
+    return [
+        row.snapshot_id
+        for row in await _rows(
+            session,
+            f"select snapshot_id from finance.{table}"
+            " where connection_id = :c and as_of_date = :day order by item_index",
+            c=ledger.connection.id,
+            day=NOW.date(),
+        )
+    ]
+
+
+async def test_balances_reordered_the_same_day_keep_their_snapshots(session, ledger) -> None:
+    body = balances_body(money="100.00", moneyfarm="200.00")
+    await ledger.normalize(("balances", body))
+    trading, money, moneyfarm = await _linked(session, ledger, "etoro_balance_accounts")
+    assert trading is None and money is not None and moneyfarm is not None
+
+    reordered = body | {"balances": [body["balances"][i] for i in (0, 2, 1)]}
+    await ledger.normalize(("balances", reordered), now=NOW + timedelta(hours=1))
+    assert await _linked(session, ledger, "etoro_balance_accounts") == [None, moneyfarm, money]
+
+
+async def test_aggregate_that_drops_an_instrument_the_same_day(session, ledger) -> None:
+    other = (INSTRUMENT_ID + 1, "USD", "3")
+    await ledger.normalize(
+        BALANCES, ("aggregate", aggregate_body([(INSTRUMENT_ID, "USD", "4"), other]))
+    )
+    _, kept = await _linked(session, ledger, "etoro_aggregate_instruments")
+    assert kept is not None
+
+    await ledger.normalize(("aggregate", aggregate_body([other])), now=NOW + timedelta(hours=1))
+    assert await _linked(session, ledger, "etoro_aggregate_instruments") == [kept]
+
+
+async def test_a_moved_item_keeps_none_of_the_rows_it_replaces(session, ledger) -> None:
+    """A field the item leaves out is NULL, not the value of the row its index held."""
+    day = NOW.date() - timedelta(days=1)
+    cash = (CASH_ACCOUNT, "Cash", "GBP", "350.00")
+    trading = (TRADING_ACCOUNT, "Trading", "USD", "5")
+    await ledger.normalize(BALANCES, ("balance_history", history_body([(day, [cash, trading])])))
+    moved = history_body([(day, [trading, cash])])
+    del moved["snapshots"][0]["accountSnapshots"][1]["cash"]
+    await ledger.normalize(("balance_history", moved), now=NOW + timedelta(hours=1))
+    rows = await _rows(
+        session,
+        "select account_type, cash, snapshot_id from finance.etoro_balance_account_snapshots"
+        " where connection_id = :c and snapshot_date = :day order by item_index",
+        c=ledger.connection.id,
+        day=day,
+    )
+    assert [(r.account_type, r.cash) for r in rows] == [("Trading", Decimal(5)), ("Cash", None)]
+    assert rows[0].snapshot_id is not None and rows[1].snapshot_id is None
+
+    other = (INSTRUMENT_ID + 1, "GBP", "3")
+    await ledger.normalize(
+        BALANCES, ("aggregate", aggregate_body([(INSTRUMENT_ID, "USD", "4"), other]))
+    )
+    dropped = aggregate_body([other])
+    del dropped["instrumentAggregates"][0]["assetCurrency"]
+    await ledger.normalize(("aggregate", dropped), now=NOW + timedelta(hours=1))
+    assert await _rows(
+        session,
+        "select instrument_id, asset_currency from finance.etoro_aggregate_instruments"
+        " where connection_id = :c and as_of_date = :day order by item_index",
+        c=ledger.connection.id,
+        day=NOW.date(),
+    ) == [(INSTRUMENT_ID + 1, None)]
+
+
+async def test_an_item_that_stays_keeps_a_field_it_leaves_out(session, ledger) -> None:
+    """The same instrument at its index, a field left out: the row keeps what it gave."""
+    gbp = aggregate_body([(INSTRUMENT_ID, "GBP", "3")])
+    await ledger.normalize(BALANCES, ("aggregate", gbp))
+    del gbp["instrumentAggregates"][0]["assetCurrency"]
+    await ledger.normalize(("aggregate", gbp), now=NOW + timedelta(hours=1))
+    assert await _rows(
+        session,
+        "select instrument_id, asset_currency from finance.etoro_aggregate_instruments"
+        " where connection_id = :c and as_of_date = :day order by item_index",
+        c=ledger.connection.id,
+        day=NOW.date(),
+    ) == [(INSTRUMENT_ID, "GBP")]
+
+
 # Regeneration (parent §6.6) ------------------------------------------------------------------
 
 
@@ -880,6 +1282,106 @@ async def test_an_unknown_field_is_named_only_by_plain_names(ledger) -> None:
     report = await ledger.normalize(BALANCES, ("pnl", pnl), META)
     shown = {flag for flag in report.flagged if flag.startswith("pnl.clientPortfolio.")}
     assert shown == {"pnl.clientPortfolio.positions[].{}"}
+
+
+# `externalOperation.data` of an order lookup: JSON text of an object, inside a string.
+_OPERATION_COLUMNS = (
+    "external_operation_type, external_operation_reference_id, external_operation_data,"
+    " external_operation_data_creditor_type_id, external_operation_data_debitor_type_id,"
+    " external_operation_data_id, external_operation_data_status_id"
+)
+_OPERATION_MEMBERS = {"CreditorTypeId": 3, "DebitorTypeId": 7, "Id": 4100200300, "StatusID": 2}
+_OPERATION_REFERENCE = "0f9e8d7c-1111-4222-8333-944455556666"
+
+
+def _operation(data: Any) -> dict[str, Any]:
+    return {"type": "SyntheticOp", "referenceId": _OPERATION_REFERENCE, "data": data}
+
+
+async def _order(session, ledger: Ledger, columns: str = _OPERATION_COLUMNS) -> tuple[Any, ...]:
+    [row] = await _rows(
+        session,
+        f"select {columns} from finance.etoro_orders where connection_id = :c",
+        c=ledger.connection.id,
+    )
+    return tuple(row)
+
+
+async def test_an_order_lookups_external_operation_is_typed(session, ledger) -> None:
+    data = json.dumps(_OPERATION_MEMBERS)
+    lookup = lookup_body(ORDER, POSITION) | {"externalOperation": _operation(data)}
+    report = await ledger.normalize(*_ledger_entries(), ("order_lookup", lookup))
+    assert not any(flag.startswith("order_lookup.") for flag in report.flagged)
+    typed = ("SyntheticOp", _OPERATION_REFERENCE, data, Decimal(3), Decimal(7))
+    assert await _order(session, ledger) == (*typed, Decimal(4100200300), Decimal(2))
+    # Normalizing again writes nothing: the row is the one first written.
+    written = await _order(session, ledger, "ctid::text")
+    again = await ledger.again()
+    assert (again.created, again.updated) == (0, 0)
+    assert await _order(session, ledger, "ctid::text") == written
+    # A replay fills the columns of a lookup stored before they were.
+    await session.execute(
+        text(
+            "update finance.etoro_orders set external_operation_type = null,"
+            " external_operation_data = null, external_operation_data_id = null"
+        )
+    )
+    await ledger.replay()
+    assert await _order(session, ledger) == (*typed, Decimal(4100200300), Decimal(2))
+
+
+async def test_an_order_lookup_without_an_external_operation(session, ledger) -> None:
+    report = await ledger.normalize(
+        *_ledger_entries(), ("order_lookup", lookup_body(ORDER, POSITION))
+    )
+    assert not any(flag.startswith("order_lookup.") for flag in report.flagged)
+    assert await _order(session, ledger) == (None,) * 7
+
+
+@pytest.mark.parametrize(
+    ("data", "flags", "members"),
+    [
+        # Not JSON, and JSON that is not an object: the text is kept, no member read.
+        ("Id=4100200300", {"data"}, (None, None, None, None)),
+        ("[4100200300]", {"data"}, (None, None, None, None)),
+        ('{"Id": NaN}', {"data"}, (None, None, None, None)),
+        # A member the fields do not list, named only when its name is a plain one.
+        (
+            '{"Id": 41, "StatusID": 2, "BrandNew": 5, "see https://x.test/": 6}',
+            {"data.BrandNew", "data.{}"},
+            (None, None, Decimal(41), Decimal(2)),
+        ),
+        # A listed member that is not a number: the others are still typed.
+        (
+            '{"CreditorTypeId": "3", "DebitorTypeId": true, "Id": {"a": 1}, "StatusID": 2}',
+            {"data.CreditorTypeId", "data.DebitorTypeId", "data.Id"},
+            (None, None, None, Decimal(2)),
+        ),
+        ('{"Id": null, "StatusID": 2.0}', set(), (None, None, None, Decimal(2))),
+    ],
+)
+async def test_external_operation_data_that_is_not_as_known_is_flagged_by_path(
+    session, ledger, data: str, flags: set[str], members: tuple[Decimal | None, ...]
+) -> None:
+    lookup = lookup_body(ORDER, POSITION) | {"externalOperation": _operation(data)}
+    report = await ledger.normalize(*_ledger_entries(), ("order_lookup", lookup))
+    found = {flag for flag in report.flagged if flag.startswith("order_lookup.")}
+    assert found == {f"order_lookup.externalOperation.{flag}" for flag in flags}
+    assert await _order(session, ledger) == ("SyntheticOp", _OPERATION_REFERENCE, data, *members)
+    # The open still posts.
+    assert len(await _postings(session, f"open:{POSITION}")) == 2
+
+
+@pytest.mark.parametrize("data", [True, {"Id": 41}, {"Id": "forty-one"}])
+async def test_external_operation_data_that_is_not_text_is_flagged_and_left_out(
+    session, ledger, data: Any
+) -> None:
+    lookup = lookup_body(ORDER, POSITION) | {"externalOperation": _operation(data)}
+    report = await ledger.normalize(*_ledger_entries(), ("order_lookup", lookup))
+    found = {flag for flag in report.flagged if flag.startswith("order_lookup.")}
+    assert found == {"order_lookup.externalOperation.data"}
+    assert await _order(session, ledger) == ("SyntheticOp", _OPERATION_REFERENCE, *(None,) * 5)
+    assert len(await _postings(session, f"open:{POSITION}")) == 2
 
 
 # Merging instruments (design §5.6) ----------------------------------------------------------

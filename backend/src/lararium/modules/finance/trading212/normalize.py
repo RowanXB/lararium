@@ -1,11 +1,16 @@
 """Trading 212 raw records into the ledger (design §5.5-5.11).
 
 Deterministic from its inputs and versioned (NORMALIZER_VERSION, stored in the connection's
-config, Decision 8): when the stored version differs, the run replays every raw record the
-connection holds (the latest copy of each history and metadata item, and every sighting of a
+config, Decision 8): when the stored version differs, the run replays every raw record
+the connection holds (the latest copy of each history and metadata item, and every sighting of a
 report, report_sightings), so what a new version stores is filled in for what an older one
 saw, dated as it was then. A run otherwise applies the records it was given and its own
 sync's sightings.
+
+A TRANSFER names the Trading 212 family (accounts.family_identifier; account family identifier
+design §5.5), so which accounts are in the family is no input of the run and a change of
+membership needs no replay. A `family_accounts` key a connection's config still holds from an
+older version is ignored.
 
 In order: the account (accounts.py); instrument and exchange metadata (reports.py); order
 fills, dividends and cash movements as connector transactions, with the optional CSV export's
@@ -52,7 +57,7 @@ from lararium.modules.finance.trading212.state import (
 
 __all__ = ["NORMALIZER_VERSION", "NormalizeReport", "Trading212DataError", "normalize"]
 
-NORMALIZER_VERSION = "trading212-norm-1"
+NORMALIZER_VERSION = "trading212-norm-6"
 # The version that last normalized the connection, in its config (Decision 8).
 NORMALIZER_VERSION_KEY = "normalizer_version"
 # Items a key names once per connection, the ledger's (Decision 9) and the metadata's: the
@@ -113,14 +118,10 @@ async def _movements(
 ) -> tuple[list[Record], dict[str, ExportRecord]]:
     """The API's cash movements to apply, and the export's rows (merge), by reference.
 
-    The movements given, the TRANSFERs to name their sibling in, and the latest stored copy
-    of each one an export row given (or an owner's decision) concerns; the latest stored copy
-    of each export row given, and the stored one of each movement applied. A replay has
-    every stored record of both."""
-    keys = {record_key(r) for r in given}
-    movements = given + [
-        r for r in await records.unidentified_transfers(run) if record_key(r) not in keys
-    ]
+    The movements given, and the latest stored copy of each one an export row given (or an
+    owner's decision) concerns; the latest stored copy of each export row given, and the
+    stored one of each movement applied. A replay has every stored record of both."""
+    movements = list(given)
     if replay:
         return movements, await merge.stored(run, None)
     # The rows given name the references; each resolves to its latest stored copy, as a

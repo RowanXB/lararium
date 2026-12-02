@@ -9,6 +9,14 @@ from sqlalchemy.orm import Mapped, mapped_column
 from lararium.core.json_types import JSONValue
 from lararium.core.models import UUIDV7, Base
 
+# The Binance tables are built from the catalogue (binance/layout.py); importing them here puts
+# them in the metadata with the rest of the finance schema.
+from lararium.modules.finance.binance.models import AccountReport as AccountReport
+from lararium.modules.finance.binance.models import AssetsSeen as AssetsSeen
+from lararium.modules.finance.binance.models import (
+    ReconciliationDifference as ReconciliationDifference,
+)
+
 FINANCE_SCHEMA = {"schema": "finance"}
 
 
@@ -62,6 +70,8 @@ class Account(Base):
     locked: Mapped[bool | None]
     round_up: Mapped[bool | None]
     round_up_multiplier: Mapped[Decimal | None] = mapped_column(Numeric)
+    # A key of the account type catalog (account_types.py); stored only.
+    type_key: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -82,8 +92,10 @@ class AccountIdentifier(Base):
 
 
 class AccountIdentifierHolder(Base):
-    """An own account a card merchant pays into: a card_merchant identifier names its holders
-    here (it may have several), every other kind its one account in account_id."""
+    """An own account a card merchant, or a payee bank account several own accounts share,
+    pays into: a card_merchant identifier names its holders here (it may have several), and
+    so may a uk_bank_account one registered to no account (account type catalog design §8.1);
+    every other row its one account in account_id."""
 
     __tablename__ = "account_identifier_holders"
     __table_args__ = FINANCE_SCHEMA
@@ -91,9 +103,9 @@ class AccountIdentifierHolder(Base):
     identifier_id: Mapped[UUID] = mapped_column(
         ForeignKey("finance.account_identifiers.id"), primary_key=True
     )
-    # Its identifier's kind, always card_merchant: with the identifier id, a foreign key to
-    # (id, kind), so no other kind's row can have holders.
-    kind: Mapped[str] = mapped_column(Text, server_default=text("'card_merchant'"))
+    # Its identifier's kind, card_merchant or uk_bank_account: with the identifier id, a
+    # foreign key to (id, kind), so no other kind's row can have holders.
+    kind: Mapped[str] = mapped_column(Text)
     account_id: Mapped[UUID] = mapped_column(ForeignKey("finance.accounts.id"), primary_key=True)
 
 
@@ -125,6 +137,23 @@ class Transaction(Base):
     bank_transfer: Mapped[bool] = mapped_column(server_default=text("false"))
     # The other side's account number, when the source gives it without a sort code.
     counterparty_account_number: Mapped[str | None] = mapped_column(Text)
+    # The transaction this one cancels. A transaction is cancelled by at most one that is not
+    # void (the partial unique index transactions_cancels_once, migration 0045).
+    cancels_transaction_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("finance.transactions.id")
+    )
+    # The source says this movement was not a transfer (a withdrawal that failed after it
+    # left the balance), so it is never a transfer's leg.
+    never_transfer: Mapped[bool] = mapped_column(server_default=text("false"))
+    # The on-chain transaction this is (chain name, lower-case hex hash) and the wallet address
+    # it concerns; chain and hash come together (migration 0050).
+    chain: Mapped[str | None] = mapped_column(Text)
+    tx_hash: Mapped[str | None] = mapped_column(Text)
+    chain_address: Mapped[str | None] = mapped_column(Text)
+    # The source says the money went outside the account's family (a Trading 212 History
+    # CSV row whose Notes give a transaction id, account family identifier design §5.9), so
+    # it is never a family move's counterpart.
+    outside_family: Mapped[bool] = mapped_column(server_default=text("false"))
     # The amount in the source's own currency, signed like the account's posting; both or neither.
     original_quantity: Mapped[Decimal | None] = mapped_column(Numeric)
     original_instrument_id: Mapped[UUID | None] = mapped_column(
@@ -133,8 +162,16 @@ class Transaction(Base):
     category: Mapped[str | None] = mapped_column(Text)
     labels: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=text("'{}'"))
     include_in_spending: Mapped[bool | None]
+    # The source says money came back for an earlier payment: negative spending, not income.
+    refund: Mapped[bool] = mapped_column(server_default=text("false"))
+    # Monzo's card fields: the id an authorisation and its settlement share, and its is_reversal.
+    card_lifecycle_id: Mapped[str | None] = mapped_column(Text)
+    card_reversal: Mapped[bool | None]
     payment_scheme: Mapped[str | None] = mapped_column(Text)
     place_entity_id: Mapped[UUID | None] = mapped_column(ForeignKey("core.entities.id"))
+    # What the source says this income is (interest, dividend, share_lending, reward); only
+    # source code sets it, never the owner.
+    income_kind: Mapped[str | None] = mapped_column(Text)
     recorded_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -371,6 +408,9 @@ class ImportRow(Base):
     occurred_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     time_unit: Mapped[str | None] = mapped_column(Text)
     interest: Mapped[bool] = mapped_column(server_default=text("false"))
+    # What the profile's family_notes read of the row (account family identifier design
+    # §5.9): a move within the account's family, one outside it, or NULL, nothing said.
+    family_move: Mapped[bool | None]
     occurred_tz: Mapped[str | None] = mapped_column(Text)
     description: Mapped[str] = mapped_column(Text, server_default=text("''"))
     quantity: Mapped[Decimal | None] = mapped_column(Numeric)
@@ -452,6 +492,20 @@ class TransferDecision(Base):
         ForeignKey("finance.transfers.id", ondelete="CASCADE")
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class TransactionOwnerCategory(Base):
+    """The owner's category for a transaction, kept by its source reference (like a transfer
+    decision) so it survives a rebuild of the transaction from the same source."""
+
+    __tablename__ = "transaction_owner_categories"
+    __table_args__ = FINANCE_SCHEMA
+
+    source_kind: Mapped[str] = mapped_column(Text, primary_key=True)
+    source_ref: Mapped[str] = mapped_column(Text, primary_key=True)
+    category: Mapped[str] = mapped_column(Text)
+    decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    decided_by: Mapped[str] = mapped_column(Text)
 
 
 class SourceReview(Base):

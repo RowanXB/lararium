@@ -29,9 +29,12 @@ debit negative. A bank transfer goes through transfer_contra as a bank transfer,
 other bank's account when it is a UK one (a GB IBAN, or a sort code and account number), or
 giving its account number alone, which the transfer engine reads as an imported row's (design
 §5.7); an IBAN outside the UK names nothing and is flagged. An internal transfer names the
-Trading account when its counterparty's name says trading (as the owner's data shows), and goes to
-Unassigned when it names MoneyFarm or the ISA (design §5.12), or neither, or Trading while the
-balances list none (both flagged); a card payment or balance adjustment goes to Unassigned.
+Trading account when its counterparty's name says trading (as the owner's data shows), and
+posts on the MoneyFarm account when it names MoneyFarm or the ISA (investment-returns design
+§4.2a: the money stays the owner's, and a snapshots account's value comes from its snapshot). It
+goes to Unassigned when it names neither, or Trading or MoneyFarm while the balances list none
+(all flagged); a card payment or balance adjustment goes to Unassigned.
+A card credit whose subtype is `refund` is marked a refund; another subtype is flagged.
 
 **Opening balances** (design §5.5): eToro Money's earliest balance-history snapshot, less
 what its records post up to the end of that day, is one opening adjustment per currency,
@@ -83,7 +86,7 @@ from lararium.modules.finance.etoro.state import (
 )
 from lararium.modules.finance.identifiers import get_or_create_identifier, normalize_identifier
 from lararium.modules.finance.instruments import InstrumentRecord, get_instrument
-from lararium.modules.finance.ledger import CounterpartyFields, PostingInput
+from lararium.modules.finance.ledger import CounterpartyFields, PostingInput, TransactionDetails
 from lararium.modules.finance.money import to_plain_str, tolerance
 
 OPEN = "open:"
@@ -646,9 +649,12 @@ def _bank(identifiers: Sequence[Item]) -> _Bank:
     return _Bank()
 
 
-async def _counterparty(run: Run, record: Record, kind: str) -> tuple[CounterpartyFields, bool]:
-    """What the row says about the other side; and whether it goes through transfer_contra
-    (a movement with another account) rather than to Unassigned."""
+async def _counterparty(
+    run: Run, record: Record, kind: str
+) -> tuple[CounterpartyFields, bool, UUID | None]:
+    """What the row says about the other side; whether it goes through transfer_contra
+    (a movement with another account) rather than to Unassigned; and the MoneyFarm account an
+    internal transfer names, which is posted on directly (design §4.2a)."""
     content = record.content
     name = text_at(content, "counterparty.name") or None
     if kind == "bankTransfer":
@@ -665,18 +671,21 @@ async def _counterparty(run: Run, record: Record, kind: str) -> tuple[Counterpar
         fields = CounterpartyFields(
             identifier, name, reference, bank_transfer=True, account_number=bank.account_number
         )
-        return fields, True
+        return fields, True, None
     if kind == "internalTransfer":
         trading = _TRADING.search(name or "") is not None
         moneyfarm = _MONEYFARM.search(name or "") is not None
         identifier = None
+        farm = None
         if trading and not moneyfarm:
             identifier = await accounts.trading_identifier(run)
-        if identifier is None and not (moneyfarm and not trading):
-            # Neither account named, both, or Trading while the balances list none.
+        elif moneyfarm and not trading:
+            farm = accounts.moneyfarm_account(run)
+        if identifier is None and farm is None:
+            # Neither account named, both, or Trading or MoneyFarm while the balances list none.
             run.flag(UNKNOWN_INTERNAL)
-        return CounterpartyFields(identifier, name), True
-    return CounterpartyFields(name=name), False
+        return CounterpartyFields(identifier, name), True, farm
+    return CounterpartyFields(name=name), False, None
 
 
 async def cash(run: Run, record: Record) -> None:
@@ -699,15 +708,22 @@ async def cash(run: Run, record: Record) -> None:
         amount = number_at(record, content, "amount").copy_abs() * _SIGNS[direction]
         if amount != 0:
             currency = await run.currency(text_at(content, "currency"))
-            counterparty, through = await _counterparty(run, record, kind)
-            contra = (
-                await run.contra(key, account_id, counterparty.identifier_id)
-                if through
-                else await run.system_account("unassigned")
-            )
+            counterparty, through, farm = await _counterparty(run, record, kind)
+            if farm is not None:
+                contra = farm
+            elif through:
+                contra = await run.contra(key, account_id, counterparty.identifier_id)
+            else:
+                contra = await run.system_account("unassigned")
             description = _TYPES[kind]
             if kind == "card":
                 description = text_at(content, "cardTransactionDetails.merchantName") or description
+            refund = False
+            if kind == "card" and direction == "credit":
+                subtype = text_at(content, "transactionSubtype")
+                refund = subtype == "refund"
+                if not refund:
+                    run.flag_value("cash_transactions", "transactionSubtype", subtype)
             transaction_id = await run.post(
                 key,
                 moment_at(record, content, "postedAt"),
@@ -717,6 +733,7 @@ async def cash(run: Run, record: Record) -> None:
                     PostingInput(contra, currency.id, -amount),
                 ],
                 counterparty,
+                details=TransactionDetails(refund=refund),
             )
     if transaction_id is None:
         await run.void(key)

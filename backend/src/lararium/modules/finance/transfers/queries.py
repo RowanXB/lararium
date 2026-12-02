@@ -20,6 +20,7 @@ from sqlalchemy import (
     and_,
     any_,
     case,
+    distinct,
     exists,
     func,
     or_,
@@ -49,24 +50,30 @@ from lararium.modules.finance.transfers.contra import (
     LegFee,
     RecordColumns,
     SourceRef,
+    cancelled_pairs,
     eligible_records,
+    in_cancelled_pair,
     is_rejected,
     leg_fee_columns,
     load_own_record,
     names_source,
     source_ref,
 )
-from lararium.modules.finance.transfers.pairs import owner_pair_refusal, pair_relation
+from lararium.modules.finance.transfers.pairs import (
+    ReviewReason,
+    owner_pair_refusal,
+    pair_relation,
+)
 from lararium.modules.finance.transfers.settings import TransferSettings, load_transfer_settings
 
 # What the ledger holds for the transfer: one own record waiting for the connected other
 # side's (awaiting), one plus a placeholder on the manual other side (inferred), both
 # (matched), one whose other side predates that account's history (before_history: the
 # connected account's first record, or the manual account's first snapshot), or the
-# owner's word that it is not a transfer (rejected).
+# owner's word that it is not a transfer (rejected). A transfer of a manual other side
+# awaits too, with no placeholder, while its record has a candidate of the same amount
+# there (PairRelation.candidate_on), whatever its review reason.
 TransferStatus = Literal["awaiting", "inferred", "matched", "before_history", "rejected"]
-# Why the rule could not decide, apart from the status ("needs review").
-ReviewReason = Literal["several_candidates", "amount_differs"]
 # The statuses of a transfer that still misses one own record.
 OPEN_STATUSES: tuple[TransferStatus, ...] = ("awaiting", "inferred", "before_history")
 
@@ -181,10 +188,12 @@ async def list_transfers(
 async def weak_transfers(
     session: AsyncSession, transfers: Collection[TransferRecord]
 ) -> frozenset[UUID]:
-    """The ids of those of the transfers that a sort code alone paired (pairs.WEAK): matched,
-    neither own record naming another own account (eligible_records' holder), and no pair
-    decision linking them. Read from their records, not from the pair relation, since the
-    Transfers page asks on every load."""
+    """The ids of those of the transfers that neither leg names an own account for (a sort code
+    alone, a card merchant's or a held payee's holders; pairs.WEAK): matched,
+    neither own record naming another own account (eligible_records' holder), not two
+    movements of one chain transaction (pairs.HASH: the chain names both sides, though
+    neither names an account), and no pair decision linking them. Read from their records,
+    not from the pair relation, since the Transfers page asks on every load."""
     legs = {
         t.id: (t.out_transaction_id, t.in_transaction_id)
         for t in transfers
@@ -197,18 +206,28 @@ async def weak_transfers(
     e = eligible_records(await system_account_ids(session))
     rows = await session.execute(
         select(
-            e.c.transaction_id, e.c.account_id, e.c.holder, e.c.source_kind, e.c.source_ref
+            e.c.transaction_id,
+            e.c.account_id,
+            e.c.holder,
+            e.c.source_kind,
+            e.c.source_ref,
+            e.c.chain,
+            e.c.tx_hash,
         ).where(e.c.transaction_id.in_([leg for pair in legs.values() for leg in pair]))
     )
-    naming_nobody: dict[UUID, SourceRef] = {
-        row.transaction_id: (row.source_kind, row.source_ref)
-        for row in rows
-        if row.holder is None or row.holder == row.account_id
-    }
+    naming_nobody: dict[UUID, SourceRef] = {}
+    on_chain: dict[UUID, tuple[str, str]] = {}
+    for row in rows:
+        if row.holder is None or row.holder == row.account_id:
+            naming_nobody[row.transaction_id] = (row.source_kind, row.source_ref)
+        if row.tx_hash is not None:
+            on_chain[row.transaction_id] = (row.chain, row.tx_hash)
     unnamed = {
         transfer_id: (naming_nobody[sent], naming_nobody[received])
         for transfer_id, (sent, received) in legs.items()
-        if sent in naming_nobody and received in naming_nobody
+        if sent in naming_nobody
+        and received in naming_nobody
+        and (sent not in on_chain or on_chain.get(sent) != on_chain.get(received))
     }
     if not unnamed:
         return frozenset()
@@ -680,8 +699,10 @@ async def candidates(session: AsyncSession, transfer_id: UUID) -> list[Candidate
     pair can link again), each oldest first, each once. Only those pair would accept: not
     a leg of a matched transfer nor rejected (require_pairable), and a pair the owner could
     make (pairs.owner_pair_refusal). One the relation gives as the same amount that isn't
-    (the owner paired it, so its side differs) is labelled amount_differs. Empty for a
-    transfer with both sides."""
+    (the owner paired it, so its side differs) is labelled amount_differs. Those of the same
+    amount include the rows the coverage gate refused to take by themselves
+    (PairRelation.untakeable), so the owner can pair one by hand (account type catalog design
+    §8.3 item 3). Empty for a transfer with both sides."""
     transfer = await get_transfer(session, transfer_id)
     if transfer.status not in OPEN_STATUSES:
         return []
@@ -739,14 +760,23 @@ async def candidates(session: AsyncSession, transfer_id: UUID) -> list[Candidate
     return list(found.values())
 
 
+# The identifier kinds the owner can register from Suggestions by assigning them to one own
+# account; another kind (IBKR's `ibkr_account`, say) is never suggested here, and a card
+# merchant has a suggestion of its own (card_merchant_suggestions).
+SuggestedKind = Literal["uk_bank_account", "chain_address"]
+SUGGESTED_KINDS: tuple[SuggestedKind, ...] = ("uk_bank_account", "chain_address")
+
+
 @dataclass(frozen=True)
 class SuggestionRecord:
-    """A bank account transactions name that isn't registered to an own account nor
-    dismissed: maybe one of the owner's."""
+    """An identifier (a bank account, a chain address) transactions name that isn't
+    registered to an own account nor dismissed: maybe one of the owner's."""
 
     identifier_id: UUID
-    sort_code: str
-    account_number: str
+    kind: SuggestedKind
+    value: str  # as stored
+    sort_code: str | None  # a UK bank account's only
+    account_number: str | None
     names: tuple[str, ...]  # the distinct counterparty names it appeared under, sorted
     outgoing: int  # own records paying it
     incoming: int  # own records paid by it
@@ -754,17 +784,21 @@ class SuggestionRecord:
 
 
 async def suggestions(session: AsyncSession) -> list[SuggestionRecord]:
-    """Unregistered, undismissed bank accounts that own records name, most named first,
-    then the most recently named."""
+    """Unregistered, undismissed identifiers of a kind the owner can register
+    (`SUGGESTED_KINDS`) that own records name, most named first, then the most recently
+    named. One held by several own accounts (a shared payee's, account type catalog design
+    §8.1) is registered already: it is offered again once its holders are removed."""
     system = await system_account_ids(session)
     e = eligible_records(system)
     i, t = models.AccountIdentifier, models.Transaction
+    h = models.AccountIdentifierHolder
     outgoing = func.count().filter(e.c.quantity < 0)
     incoming = func.count().filter(e.c.quantity > 0)
     latest = func.max(e.c.booking_date)
     rows = await session.execute(
         select(
             i.id,
+            i.kind,
             i.value,
             func.array_agg(t.counterparty_name.distinct()).label("names"),
             outgoing.label("outgoing"),
@@ -773,16 +807,24 @@ async def suggestions(session: AsyncSession) -> list[SuggestionRecord]:
         )
         .join(e, e.c.counterparty_identifier_id == i.id)
         .join(t, t.id == e.c.transaction_id)
-        .where(i.kind == "uk_bank_account", i.account_id.is_(None), i.dismissed_at.is_(None))
-        .group_by(i.id, i.value)
+        .where(
+            i.kind.in_(SUGGESTED_KINDS),
+            i.account_id.is_(None),
+            i.dismissed_at.is_(None),
+            ~exists().where(h.identifier_id == i.id),
+        )
+        .group_by(i.id, i.kind, i.value)
         .order_by((outgoing + incoming).desc(), latest.desc(), i.id)
     )
     found: list[SuggestionRecord] = []
     for row in rows:
-        sort_code, account_number = uk_bank_account_parts(row.value)
+        bank = row.kind == "uk_bank_account"
+        sort_code, account_number = uk_bank_account_parts(row.value) if bank else (None, None)
         found.append(
             SuggestionRecord(
                 identifier_id=row.id,
+                kind=row.kind,
+                value=row.value,
                 sort_code=sort_code,
                 account_number=account_number,
                 names=tuple(sorted(name for name in row.names if name)),
@@ -922,16 +964,29 @@ async def card_merchant_suggestions(session: AsyncSession) -> list[CardMerchantS
     return found
 
 
-def is_overdue(transfer: TransferRecord, now: datetime, settings: TransferSettings) -> bool:
+def is_overdue(
+    transfer: TransferRecord, now: datetime, settings: TransferSettings, *, manual: Collection[UUID]
+) -> bool:
     """Whether an awaiting transfer has been in transit too long, as due_notifications
-    judges it."""
-    return transfer.status == "awaiting" and transfer.opened_at < now - settings.overdue
+    judges it: its connected other side hasn't reported. One awaiting a manual account
+    (`manual`: the manual accounts' ids) never is: it waits for an upload, not a
+    connection's report, and is awaiting only while a candidate there holds it for review,
+    which already asks the owner (PairRelation.candidate_on)."""
+    counterpart = (
+        transfer.to_account_id if transfer.out_transaction_id else transfer.from_account_id
+    )
+    return (
+        transfer.status == "awaiting"
+        and counterpart not in manual
+        and transfer.opened_at < now - settings.overdue
+    )
 
 
 def stray_in_transit(in_transit: UUID) -> Select[*tuple[Any, ...]]:
     """(id, occurred_at) of the recorded transactions (not void, not derived) posting on In
-    transit without being a leg of a transfer that is not rejected, whatever their shape:
-    one with a fee posting besides is no leg, yet its posting there still counts."""
+    transit without being a leg of a transfer that is not rejected or one of a cancelled
+    pair (contra.in_cancelled_pair), whatever their shape: one with a fee posting besides is
+    no leg, yet its posting there still counts."""
     t, p, tr = models.Transaction, models.Posting, models.Transfer
     # Set-wise on ids, then a lookup of each (_in_ids).
     legs = [
@@ -943,16 +998,20 @@ def stray_in_transit(in_transit: UUID) -> Select[*tuple[Any, ...]]:
         _in_ids(t.id, stray, stray.c.transaction_id),
         t.status != "void",
         t.origin.not_in(DERIVED_ORIGINS),
+        ~in_cancelled_pair(t.id),
     )
 
 
 async def find_transfer_violations(session: AsyncSession) -> list[UUID]:
     """Ids of transactions that break the invariant (design §5.5): recorded transactions
-    posting on In transit without being a leg of a transfer that is not rejected, whatever
-    their shape, and own records that are such a leg with their contra elsewhere;
-    placeholders and settlements whose transfer is gone; those of a transfer that is not
-    rejected which are void or don't post on In transit; and the own record of a transfer
-    whose placeholder or settlement is missing."""
+    posting on In transit without being a leg of a transfer that is not rejected or one of
+    a cancelled pair, whatever their shape, and own records that are such a leg with their
+    contra elsewhere; placeholders and settlements whose transfer is gone; those of a
+    transfer that is not rejected which are void or don't post on In transit; the own
+    record of a transfer whose placeholder or settlement is missing; and both of a
+    cancelled pair that doesn't leave In transit level: unless each posts there exactly
+    once, the two in one instrument and summing to zero (cancelled-withdrawal design
+    §4.4)."""
     system = await system_account_ids(session)
     in_transit = system.get("in_transit")
     if in_transit is None:
@@ -1007,7 +1066,34 @@ async def find_transfer_violations(session: AsyncSession) -> list[UUID]:
             and_(tr.status == "before_history", tr.settlement_transaction_id.is_(None)),
         )
     )
-    found = union(select(stray.c.id), elsewhere, orphaned, broken, missing).subquery()
+    pairs = cancelled_pairs()
+    q = aliased(models.Posting, name="pair_posting")
+    # Each side's postings there: one row of aggregates, which `having` keeps or drops.
+    level = exists(
+        select(func.count())
+        .where(
+            q.account_id == in_transit,
+            q.transaction_id.in_((pairs.c.cancelling, pairs.c.cancelled)),
+        )
+        .having(
+            and_(
+                func.count() == 2,
+                func.count(distinct(q.transaction_id)) == 2,
+                func.count(distinct(q.instrument_id)) == 1,
+                func.sum(q.quantity) == 0,
+            )
+        )
+    )
+    unsettled = select(pairs.c.cancelling, pairs.c.cancelled).where(~level).cte("unsettled_pairs")
+    found = union(
+        select(stray.c.id),
+        elsewhere,
+        orphaned,
+        broken,
+        missing,
+        select(unsettled.c.cancelling),
+        select(unsettled.c.cancelled),
+    ).subquery()
     return list(await session.scalars(select(found.c.id).order_by(found.c.id)))
 
 

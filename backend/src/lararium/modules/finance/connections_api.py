@@ -7,9 +7,10 @@ the OAuth code and state never reach a response, the audit log or the logs.
 import hashlib
 import logging
 import secrets
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping
 from datetime import UTC, date, datetime, time, timedelta
-from typing import Annotated, Literal, cast
+from typing import Annotated, Any, Literal, cast
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
@@ -24,9 +25,11 @@ from fastapi import (
     UploadFile,
     status,
 )
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, RedirectResponse, Response
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field, SecretStr
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from lararium.config import Settings, load_master_key
@@ -38,10 +41,13 @@ from lararium.core.connections import (
     ConnectionStatus,
     consume_oauth_state,
     create_connection,
+    delete_credential,
     get_connection,
     list_connections,
     load_credential,
     lock_connection,
+    request_sync,
+    reset_failures,
     set_credential_expiry,
     set_cursor,
     set_status,
@@ -57,6 +63,7 @@ from lararium.core.errors import (
     CredentialRejectedError,
 )
 from lararium.core.json_types import JSONValue
+from lararium.core.models import Connection
 from lararium.core.notify import notifier_from_settings
 from lararium.core.secrets import Secret
 from lararium.deps import (
@@ -69,7 +76,35 @@ from lararium.deps import (
 )
 from lararium.modules.finance import models, transfers
 from lararium.modules.finance.api import read_upload
-from lararium.modules.finance.errors import ReviewNotFoundError
+from lararium.modules.finance.binance.accounts import ACCOUNT_MAP_KEY, wallet_name
+from lararium.modules.finance.binance.balances import read_balances
+from lararium.modules.finance.binance.client import BinanceError
+from lararium.modules.finance.binance.normalize import FLAGS_KEY
+from lararium.modules.finance.binance.reconcile import open_differences
+from lararium.modules.finance.binance.sync import (
+    ACCOUNT_LABEL,
+    FIRST_SYNC_DONE_KEY,
+    make_client,
+    pass_gate,
+    uid_of,
+)
+from lararium.modules.finance.bitcoin.derive import Branch, Wallet, build_wallet
+from lararium.modules.finance.bitcoin.keys import (
+    ElectrumType,
+    PrivateMaterialError,
+    UnsupportedNetworkError,
+    WalletForm,
+    WalletInput,
+    parse_input,
+)
+from lararium.modules.finance.bitcoin.sync import (
+    DESCRIPTOR_PURPOSE,
+    GAPS_KEY,
+    input_json,
+    load_input,
+)
+from lararium.modules.finance.connector_flags import RECONCILIATION_KEYS
+from lararium.modules.finance.errors import FinanceValidationError, ReviewNotFoundError
 from lararium.modules.finance.etoro.client import GATE_MESSAGE, EtoroClient, ReadOnlyGateError
 from lararium.modules.finance.etoro.normalize import EtoroDataError
 from lararium.modules.finance.etoro.normalize import normalize as etoro_normalize
@@ -92,6 +127,9 @@ from lararium.modules.finance.etoro.sync import (
 from lararium.modules.finance.etoro.sync import (
     parse_upload as parse_etoro_upload,
 )
+from lararium.modules.finance.etoro.sync import (
+    publish_replayed as etoro_publish_replayed,
+)
 from lararium.modules.finance.etoro.xlsx import XlsxError
 from lararium.modules.finance.ibkr.normalize import normalize
 from lararium.modules.finance.ibkr.parser import FlexDataError
@@ -101,6 +139,7 @@ from lararium.modules.finance.ibkr.sync import (
     TOKEN_PURPOSE,
     ingest_statement,
 )
+from lararium.modules.finance.models import Instrument
 from lararium.modules.finance.monzo.auth import authorize_url, exchange_code, store_tokens
 from lararium.modules.finance.monzo.client import MonzoApiError
 from lararium.modules.finance.readonly_http import HttpAuthError, HttpError
@@ -125,6 +164,9 @@ from lararium.modules.finance.trading212.sync import (
 from lararium.modules.finance.trading212.sync import (
     Trading212SyncError,
     summary_account_id,
+)
+from lararium.modules.finance.trading212.sync import (
+    publish_replayed as trading212_publish_replayed,
 )
 from lararium.modules.finance.transfers_api import LOCK_TIMEOUT, healing_command
 from lararium.worker.app import defer_await_approval, defer_sync
@@ -154,9 +196,36 @@ XML_TYPES = ("application/xml", "text/xml")
 GENERIC_TYPE = "application/octet-stream"
 QUERY_ID_PATTERN = r"^[0-9]{1,12}$"
 
-router = APIRouter(prefix=PREFIX, tags=["connections"], dependencies=[Depends(get_actor)])
+
+class BodylessErrorRoute(APIRoute):
+    """A route whose request-validation errors never repeat the request. FastAPI puts the
+    offending input in each error, and for a missing field that is the whole body: the
+    client secret, the Flex token, a Binance key. Everything else about the error stays."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handle = super().get_route_handler()
+
+        async def guarded(request: Request) -> Response:
+            try:
+                return await handle(request)
+            except RequestValidationError as exc:
+                bare = [
+                    {key: value for key, value in error.items() if key not in ("input", "ctx")}
+                    for error in exc.errors()
+                ]
+                raise RequestValidationError(bare) from None
+
+        return guarded
+
+
+router = APIRouter(
+    prefix=PREFIX,
+    tags=["connections"],
+    dependencies=[Depends(get_actor)],
+    route_class=BodylessErrorRoute,
+)
 # The callback alone may be a cross-site navigation (from auth.monzo.com).
-callback_router = APIRouter(prefix=PREFIX, tags=["connections"])
+callback_router = APIRouter(prefix=PREFIX, tags=["connections"], route_class=BodylessErrorRoute)
 
 
 class ConnectionOut(BaseModel):
@@ -173,6 +242,27 @@ class ConnectionOut(BaseModel):
     # public URL (LARARIUM_PUBLIC_BASE_URL).
     redirect_uri: str | None
     webhook_enabled: bool
+    # A Binance connection's own state; None for every other connector.
+    binance: "BinanceConnectionState | None" = None
+    # A Bitcoin wallet's own state; None for every other connector.
+    bitcoin: "BitcoinStateOut | None" = None
+
+
+class BinanceDifferenceOut(BaseModel):
+    """A reconciliation difference that still holds: where and when, never an amount."""
+
+    account_id: UUID
+    symbol: str
+    from_at: datetime
+    to_at: datetime
+
+
+class BinanceConnectionState(BaseModel):
+    # The display names of the wallets found so far.
+    wallets: list[str]
+    first_sync_done: bool
+    differences: list[BinanceDifferenceOut]
+    flags: list[str]
 
 
 class MonzoConnectionCreate(BaseModel):
@@ -224,6 +314,80 @@ class EtoroUploadOut(BaseModel):
 class Trading212UploadOut(BaseModel):
     # The export rows the upload stored, once each.
     raw_records: int
+
+
+class _BinanceKey(BaseModel):
+    """The key material. Checked in the routes, not by validators or field limits: a pydantic
+    error would repeat the input, secrets included, in its response."""
+
+    key_type: Literal["hmac", "ed25519"]
+    api_key: SecretStr
+    # hmac: the secret. ed25519: the private key (PEM) and its passphrase, if it has one.
+    api_secret: SecretStr | None = None
+    private_key: SecretStr | None = None
+    private_key_passphrase: SecretStr | None = None
+
+
+class BinanceConnectionCreate(_BinanceKey):
+    display_name: str = Field(min_length=1, max_length=200)
+
+
+class BinanceConnectionUpdate(_BinanceKey):
+    pass
+
+
+class BitcoinPreviewIn(BaseModel):
+    """A wallet in one of its three forms (design 5.1). The keys, descriptors and addresses
+    are secret: a master public key reveals every address the wallet will ever use. Checked in
+    the route (keys.py), whose messages never repeat the input."""
+
+    form: WalletForm
+    electrum_type: ElectrumType | None = None
+    keys: list[SecretStr] = []
+    # The m of an m-of-n multisig wallet.
+    threshold: int | None = None
+    descriptors: list[SecretStr] = []
+    addresses: list[SecretStr] = []
+
+
+class BitcoinWalletCreate(BitcoinPreviewIn):
+    display_name: str = Field(min_length=1, max_length=200)
+    # Per source ("d0", "d1", … in descriptor order) and branch ("0" receiving, "1" change):
+    # the gap limit replacing the default. Checked in the route, so that any limit that is not
+    # valid gets the same message.
+    gaps: dict[str, dict[str, Any]] | None = None
+
+
+class BitcoinGapsUpdate(BaseModel):
+    # As on create; replaces the stored limits in full (an empty map restores the defaults).
+    gaps: dict[str, dict[str, Any]]
+
+
+class BitcoinPreviewOut(BaseModel):
+    first_receiving_address: str
+    script_type: str
+
+
+class BitcoinBranchesOut(BaseModel):
+    receiving: int
+    change: int
+
+
+class BitcoinStateOut(BaseModel):
+    """What the connection card shows; never a key, a descriptor or an address."""
+
+    form: WalletForm
+    electrum_type: ElectrumType | None
+    scanned: BitcoinBranchesOut
+    used: BitcoinBranchesOut
+    # "agrees", or the difference the last balance check found; None before the first check.
+    last_check: str | None
+    # Transactions the server reports that are not confirmed yet.
+    unconfirmed: int
+    # The Esplora server's host (and port): never its path or query, which may hold a key.
+    server: str
+    # The gap limits set in place of the defaults, as on create; empty when none are.
+    gaps: dict[str, dict[str, int]]
 
 
 class IbkrUploadOut(BaseModel):
@@ -313,10 +477,56 @@ def _out(record: ConnectionRecord, settings: Settings) -> ConnectionOut:
     )
 
 
+async def _binance_state(session: AsyncSession, record: ConnectionRecord) -> BinanceConnectionState:
+    mapped = record.config.get(ACCOUNT_MAP_KEY)
+    names: list[str] = []
+    for key in mapped if isinstance(mapped, dict) else {}:
+        try:
+            names.append(wallet_name(key))
+        except ValueError:
+            continue
+    held = await open_differences(session, record.id)
+    shown = await session.execute(
+        select(Instrument.id, Instrument.symbol).where(
+            Instrument.id.in_({d.instrument_id for d in held})
+        )
+    )
+    symbols = {row.id: row.symbol for row in shown}
+    flags = record.config.get(FLAGS_KEY)
+    return BinanceConnectionState(
+        wallets=sorted(names),
+        first_sync_done=record.config.get(FIRST_SYNC_DONE_KEY) is True,
+        differences=[
+            BinanceDifferenceOut(
+                account_id=d.account_id,
+                symbol=symbols[d.instrument_id],
+                from_at=d.from_at,
+                to_at=d.to_at,
+            )
+            for d in held
+        ],
+        flags=[f for f in flags if isinstance(f, str)] if isinstance(flags, list) else [],
+    )
+
+
+async def _out_with_state(
+    session: AsyncSession, record: ConnectionRecord, settings: Settings
+) -> ConnectionOut:
+    out = _out(record, settings)
+    if record.connector == "binance":
+        out.binance = await _binance_state(session, record)
+    elif record.connector == "bitcoin":
+        out.bitcoin = await _bitcoin_state(session, record, settings)
+    return out
+
+
 @router.get("", name="list_connections")
 async def list_connections_route(request: Request, session: SessionDep) -> list[ConnectionOut]:
     settings = _settings(request)
-    return [_out(record, settings) for record in await list_connections(session)]
+    return [
+        await _out_with_state(session, record, settings)
+        for record in await list_connections(session)
+    ]
 
 
 @router.post("", name="create_monzo_connection", status_code=status.HTTP_201_CREATED)
@@ -444,8 +654,14 @@ def _done(error: str | None = None) -> RedirectResponse:
 @router.post(
     "/{connection_id}/sync", name="sync_connection_now", status_code=status.HTTP_202_ACCEPTED
 )
-async def sync_connection_now(connection_id: UUID, session: SessionDep) -> SyncQueuedOut:
-    await get_connection(session, connection_id)
+async def sync_connection_now(
+    connection_id: UUID, session: SessionDep, actor: ActorDep
+) -> SyncQueuedOut:
+    # The request is recorded before the job is queued, so whichever sync job runs next,
+    # this one or one already queued, sees it.
+    args = {"connection_id": str(connection_id)}
+    async with command_context(session, actor, "sync_connection_now", args) as ctx:
+        await request_sync(ctx, connection_id)
     return SyncQueuedOut(queued=await defer_sync(connection_id))
 
 
@@ -456,7 +672,7 @@ async def disable_connection(
     args = {"connection_id": str(connection_id)}
     async with command_context(session, actor, "disable_connection", args) as ctx:
         record = await set_status(ctx, connection_id, "disabled")
-    return _out(record, _settings(request))
+    return await _out_with_state(session, record, _settings(request))
 
 
 def _expires_at(token_expires_on: date) -> datetime:
@@ -800,6 +1016,7 @@ async def upload_ibkr_statement(
         async with healing_command(session, actor, "upload_ibkr_statement", args) as ctx:
             sync_id = (await session.execute(select(func.uuidv7()))).scalar_one()
             sync_ctx = SyncContext(
+                esplora_url=settings.esplora_url,
                 command=ctx,
                 connection=connection,
                 sync_id=sync_id,
@@ -930,6 +1147,7 @@ def _upload_sync_context(
     session_factory: SessionFactoryDep,
 ) -> SyncContext:
     return SyncContext(
+        esplora_url=settings.esplora_url,
         command=ctx,
         connection=connection,
         sync_id=sync_id,
@@ -1125,10 +1343,510 @@ async def resolve_source_review(
         try:
             # Nothing new to apply: each run applies the events decided on.
             if connection.connector == "trading212":
-                await trading212_normalize(sync_ctx, [])
+                await trading212_publish_replayed(
+                    sync_ctx, await trading212_normalize(sync_ctx, [])
+                )
             else:
-                await etoro_normalize(sync_ctx, [])
+                await etoro_publish_replayed(sync_ctx, await etoro_normalize(sync_ctx, []))
         except (EtoroDataError, Trading212DataError) as error:
             # What is stored cannot be posted; the message names no value.
             raise _unprocessable("not_postable", str(error)) from None
         await transfers.heal_transfers(ctx)
+
+
+# Binance (design 5.1 and 5.15)
+
+MAX_KEY_CHARS = 10_000
+# Serialises creates, so two that name one account can't both pass the check for it.
+BINANCE_CREATE_LOCK = 7_104_001
+
+
+def _material(body: _BinanceKey) -> dict[str, Secret]:
+    """The credentials to store, by purpose, once the key type's rules hold."""
+    given = {
+        "api_key": body.api_key,
+        "api_secret": body.api_secret,
+        "private_key": body.private_key,
+        "private_key_passphrase": body.private_key_passphrase,
+    }
+    material: dict[str, Secret] = {}
+    for purpose, value in given.items():
+        if value is None or (purpose == "private_key_passphrase" and not value.get_secret_value()):
+            continue
+        revealed = value.get_secret_value()
+        if not revealed or len(revealed) > MAX_KEY_CHARS:
+            raise _unprocessable(
+                "key_invalid", f"{purpose} must be 1 to {MAX_KEY_CHARS} characters"
+            )
+        material[purpose] = Secret(revealed)
+    if "api_key" not in material:
+        raise _unprocessable("key_invalid", "api_key is required")
+    if body.key_type == "hmac":
+        if (
+            "api_secret" not in material
+            or "private_key" in material
+            or "private_key_passphrase" in material
+        ):
+            raise _unprocessable(
+                "key_invalid",
+                "an HMAC key needs api_secret, and takes no private_key or passphrase",
+            )
+    elif "private_key" not in material or "api_secret" in material:
+        raise _unprocessable(
+            "key_invalid",
+            "an Ed25519 key needs private_key (and its passphrase, if it has one),"
+            " and takes no api_secret",
+        )
+    return material
+
+
+def _unreachable(message: str) -> HTTPException:
+    return HTTPException(
+        status.HTTP_502_BAD_GATEWAY, {"error": "binance_unavailable", "message": message}
+    )
+
+
+async def _checked_uid(
+    http: httpx.AsyncClient, body: _BinanceKey, material: dict[str, Secret]
+) -> str:
+    """Ask Binance, with nothing stored: the gate first (nothing else is sent with a key it
+    refuses), then the account the key belongs to."""
+    try:
+        client = make_client(
+            http,
+            material["api_key"],
+            body.key_type,
+            api_secret=material.get("api_secret"),
+            private_key=material.get("private_key"),
+            passphrase=material.get("private_key_passphrase"),
+            # Someone is waiting: a 429 is an answer, not a wait of up to a minute.
+            retries=0,
+        )
+        await pass_gate(client)
+        uid = uid_of((await read_balances(client, [ACCOUNT_LABEL]))[ACCOUNT_LABEL])
+    except CredentialRejectedError as exc:
+        # Written to be shown: a permission's name or a code, never the key.
+        raise _unprocessable("key_rejected", str(exc)) from None
+    except BinanceError as exc:
+        raise _unreachable(f"{exc}; nothing was saved") from None
+    except httpx.HTTPError as exc:
+        logger.warning("Binance key check failed: %s", type(exc).__name__)
+        raise _unreachable("Binance can't be reached; nothing was saved") from None
+    if uid is None:
+        raise _unprocessable(
+            "key_rejected", "Binance did not say which account this key belongs to"
+        )
+    return uid
+
+
+async def _store_key(
+    ctx: CommandContext, master_key: bytes, connection_id: UUID, material: dict[str, Secret]
+) -> None:
+    """Store the key's parts and drop the others (a switch of key type leaves none behind)."""
+    for purpose in ("api_key", "api_secret", "private_key", "private_key_passphrase"):
+        if purpose in material:
+            await store_credential(
+                ctx, master_key, connection_id, purpose, material[purpose].reveal(), None
+            )
+        else:
+            await delete_credential(ctx, connection_id, purpose)
+
+
+@router.post("/binance", name="create_binance_connection", status_code=status.HTTP_201_CREATED)
+async def create_binance_connection(
+    body: BinanceConnectionCreate,
+    request: Request,
+    session: SessionDep,
+    actor: ActorDep,
+    http: HttpDep,
+) -> ConnectionOut:
+    settings = _settings(request)
+    master_key = _require_master_key(settings)
+    material = _material(body)
+    uid = await _checked_uid(http, body, material)
+    args = body.model_dump(mode="json", include={"display_name", "key_type"})
+    async with command_context(session, actor, "create_binance_connection", args) as ctx:
+        await session.execute(select(func.pg_advisory_xact_lock(BINANCE_CREATE_LOCK)))
+        taken = await session.scalar(
+            select(Connection.id).where(
+                Connection.connector == "binance", Connection.config["uid"].as_string() == uid
+            )
+        )
+        if taken is not None:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                {
+                    "error": "already_connected",
+                    "message": "this Binance account is already connected",
+                },
+            )
+        created = await create_connection(
+            ctx,
+            connector="binance",
+            display_name=body.display_name,
+            config={"key_type": body.key_type, "uid": uid},
+        )
+        await _store_key(ctx, master_key, created.id, material)
+        # There is no approval step: a key that passed the gate works at once.
+        record = await set_status(ctx, created.id, "healthy")
+    # After the commit, so the job finds the connection.
+    await defer_sync(record.id)
+    return await _out_with_state(session, record, settings)
+
+
+def _require_binance(connection: ConnectionRecord) -> None:
+    if connection.connector != "binance":
+        raise _unprocessable("not_binance", "this is not a Binance connection")
+
+
+@router.put("/{connection_id}/binance", name="update_binance_connection")
+async def update_binance_connection(
+    connection_id: UUID,
+    body: BinanceConnectionUpdate,
+    request: Request,
+    session: SessionDep,
+    actor: ActorDep,
+    http: HttpDep,
+) -> ConnectionOut:
+    """Replace the key (a new one after the old was rejected). It must belong to the account
+    already connected. It is also how a disabled connection is brought back (adding the account
+    again is refused as a duplicate): the ledger, cursors and config are kept. Only a
+    connection disabled when the update began is brought back: a disable made while the key
+    was checked stands."""
+    settings = _settings(request)
+    master_key = _require_master_key(settings)
+    material = _material(body)
+    began = await get_connection(session, connection_id)
+    _require_binance(began)
+    uid = await _checked_uid(http, body, material)
+    args = body.model_dump(mode="json", include={"key_type"}) | {
+        "connection_id": str(connection_id)
+    }
+    async with command_context(session, actor, "update_binance_connection", args) as ctx:
+        connection = await lock_connection(ctx, connection_id)
+        _require_binance(connection)
+        if connection.status == "disabled" and began.status != "disabled":
+            raise _unprocessable(
+                "not_updatable", "the connection was disabled meanwhile: it is not updated"
+            )
+        if uid != connection.config.get("uid"):
+            raise _unprocessable(
+                "another_account",
+                "this key belongs to another Binance account than this connection",
+            )
+        await _store_key(ctx, master_key, connection_id, material)
+        await update_config(ctx, connection_id, {"key_type": body.key_type})
+        moved = await transition_status(
+            ctx,
+            connection_id,
+            "healthy",
+            only_from=("needs_reauth", "failing", "disabled"),
+            clear_error=True,
+        )
+        if moved is not None:
+            await reset_failures(ctx, connection_id)
+        # As "Sync now" does: the queued sync runs although the last one is recent.
+        await request_sync(ctx, connection_id)
+        record = await get_connection(session, connection_id)
+    await defer_sync(connection_id)
+    return await _out_with_state(session, record, settings)
+
+
+# Bitcoin wallet (design 5.1 and 5.10)
+
+# Serialises creates, so two that name one wallet can't both pass the check for it.
+BITCOIN_CREATE_LOCK = 7_104_002
+MAX_GAP_LIMIT = 1000
+_BRANCH_NAMES: dict[int, str] = {0: "receiving", 1: "change"}
+_GAP_BRANCHES: dict[str, Branch] = {"0": 0, "1": 1}
+MAX_WALLET_KEYS = 20
+MAX_WALLET_DESCRIPTORS = 2
+MAX_WALLET_ADDRESSES = 10_000
+MAX_ENTRY_CHARS = 1000
+_WALLET_UNREADABLE = "The Bitcoin wallet's stored keys or addresses could not be read."
+
+
+def _capped(body: BitcoinPreviewIn) -> None:
+    """Refuse an input too large to be a wallet, before reading any of it."""
+    counts = (
+        (
+            body.keys,
+            MAX_WALLET_KEYS,
+            f"A wallet takes at most {MAX_WALLET_KEYS} master public keys.",
+        ),
+        (
+            body.descriptors,
+            MAX_WALLET_DESCRIPTORS,
+            f"A wallet takes at most {MAX_WALLET_DESCRIPTORS} output descriptors.",
+        ),
+        (
+            body.addresses,
+            MAX_WALLET_ADDRESSES,
+            f"An address list takes at most {MAX_WALLET_ADDRESSES:,} addresses.",
+        ),
+    )
+    for entries, most, message in counts:
+        if len(entries) > most:
+            raise _unprocessable("wallet_invalid", message)
+    # A descriptor of a large multisig wallet is several keys long (20 xpubs with origins are
+    # some 3,000 characters), so it gets Binance's key limit; a key or an address is short.
+    entries = [*body.keys, *body.addresses]
+    if any(len(e.get_secret_value()) > MAX_ENTRY_CHARS for e in entries) or any(
+        len(d.get_secret_value()) > MAX_KEY_CHARS for d in body.descriptors
+    ):
+        raise _unprocessable("wallet_invalid", "A key, descriptor or address is too long.")
+
+
+def _wallet_refused(error: FinanceValidationError) -> HTTPException:
+    """The 422 for a wallet keys.py or derive.py refused: their fixed message, never the input."""
+    if isinstance(error, PrivateMaterialError):
+        code = "private_material"
+    elif isinstance(error, UnsupportedNetworkError):
+        code = "unsupported_network"
+    else:
+        code = "wallet_invalid"
+    return _unprocessable(code, str(error))
+
+
+def _bitcoin_wallet(body: BitcoinPreviewIn) -> tuple[WalletInput, Wallet]:
+    """The validated input and the wallet it derives, locally: nothing is asked of a server."""
+    _capped(body)
+    raw = WalletInput(
+        body.form,
+        body.electrum_type,
+        tuple(key.get_secret_value() for key in body.keys),
+        body.threshold,
+        tuple(d.get_secret_value() for d in body.descriptors),
+        tuple(a.get_secret_value() for a in body.addresses),
+    )
+    try:
+        spec = parse_input(raw)
+        return spec, build_wallet(spec)
+    except FinanceValidationError as error:
+        raise _wallet_refused(error) from None
+
+
+def _checked_gaps(wallet: Wallet, given: Mapping[str, Mapping[str, Any]]) -> dict[str, JSONValue]:
+    """The gap limits to store, as the config keeps them: only the wallet's sources and
+    branches, each limit a whole number from 1 to MAX_GAP_LIMIT."""
+    invalid = _unprocessable("gap_invalid", "A gap limit is not valid.")
+    branches = {source.name: set(source.gaps) for source in wallet.sources}
+    gaps: dict[str, JSONValue] = {}
+    for source, limits in given.items():
+        have = branches.get(source)
+        if have is None or not limits:
+            raise invalid
+        checked: dict[str, JSONValue] = {}
+        for branch, limit in limits.items():
+            if (
+                _GAP_BRANCHES.get(branch) not in have
+                or not isinstance(limit, int)
+                or isinstance(limit, bool)
+                or not 1 <= limit <= MAX_GAP_LIMIT
+            ):
+                raise invalid
+            checked[branch] = limit
+        gaps[source] = checked
+    return gaps
+
+
+def _server(esplora_url: str) -> str:
+    """The server's host and port: its user, path and query may hold a key."""
+    parts = urlsplit(esplora_url)
+    host = parts.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    return host if parts.port is None else f"{host}:{parts.port}"
+
+
+def _last_check(cursor: JSONValue) -> str | None:
+    """What the last balance check published (connector_flags' reconciliation part)."""
+    held = cursor.get(RECONCILIATION_KEYS[0]) if isinstance(cursor, dict) else None
+    if not isinstance(held, dict):
+        return None
+    warnings = sorted(
+        {w for part in held.values() if isinstance(part, list) for w in part if isinstance(w, str)}
+    )
+    return "\n".join(warnings) if warnings else "agrees"
+
+
+async def _bitcoin_state(
+    session: AsyncSession, record: ConnectionRecord, settings: Settings
+) -> BitcoinStateOut:
+    counts = await session.execute(
+        text(
+            "select branch, count(*) as scanned, count(first_used_at) as used"
+            " from finance.bitcoin_addresses where connection_id = :c group by branch"
+        ),
+        {"c": record.id},
+    )
+    scanned = dict.fromkeys(_BRANCH_NAMES.values(), 0)
+    used = dict(scanned)
+    for row in counts:
+        name = _BRANCH_NAMES[row.branch]
+        scanned[name], used[name] = row.scanned, row.used
+    # A transaction the server no longer knows has no seen_at_height: it is not waiting.
+    unconfirmed = await session.scalar(
+        text(
+            "select count(*) from finance.bitcoin_transactions where connection_id = :c"
+            " and confirmed is false and seen_at_height is not null"
+        ),
+        {"c": record.id},
+    )
+    form = record.config.get("form")
+    kind = record.config.get("electrum_type")
+    stored = record.config.get(GAPS_KEY)
+    gaps = {
+        source: {b: n for b, n in limits.items() if isinstance(n, int)}
+        for source, limits in (stored.items() if isinstance(stored, dict) else ())
+        if isinstance(limits, dict)
+    }
+    return BitcoinStateOut(
+        form=cast(WalletForm, form),
+        electrum_type=cast(ElectrumType | None, kind),
+        scanned=BitcoinBranchesOut(**scanned),
+        used=BitcoinBranchesOut(**used),
+        last_check=_last_check(record.cursor),
+        unconfirmed=unconfirmed or 0,
+        server=_server(settings.esplora_url),
+        gaps=gaps,
+    )
+
+
+@router.post("/bitcoin/preview", name="preview_bitcoin_wallet")
+async def preview_bitcoin_wallet(body: BitcoinPreviewIn) -> BitcoinPreviewOut:
+    """The wallet's first receiving address, to compare with the wallet's own before saving.
+    Derived here, stored nowhere, asked of no server."""
+    _, wallet = _bitcoin_wallet(body)
+    address, script_type = wallet.address(wallet.sources[0].name, 0, 0)
+    return BitcoinPreviewOut(first_receiving_address=address, script_type=script_type)
+
+
+@router.post("/bitcoin", name="create_bitcoin_connection", status_code=status.HTTP_201_CREATED)
+async def create_bitcoin_connection(
+    body: BitcoinWalletCreate, request: Request, session: SessionDep, actor: ActorDep
+) -> ConnectionOut:
+    settings = _settings(request)
+    master_key = _require_master_key(settings)
+    spec, wallet = _bitcoin_wallet(body)
+    gaps = _checked_gaps(wallet, body.gaps or {})
+    config: dict[str, JSONValue] = {
+        "form": spec.form,
+        "electrum_type": spec.electrum_type,
+        "fingerprint": wallet.fingerprint,
+    }
+    if gaps:
+        config[GAPS_KEY] = gaps
+    args = body.model_dump(mode="json", include={"display_name", "form", "electrum_type"})
+    async with command_context(session, actor, "create_bitcoin_connection", args) as ctx:
+        await session.execute(select(func.pg_advisory_xact_lock(BITCOIN_CREATE_LOCK)))
+        taken = await session.scalar(
+            select(Connection.id).where(
+                Connection.connector == "bitcoin",
+                Connection.config["fingerprint"].as_string() == wallet.fingerprint,
+            )
+        )
+        if taken is not None:
+            # Adding a disabled wallet again is how it comes back (it has no key to replace,
+            # as other connectors' do): its account, ledger and config are kept.
+            restored = await _restore_bitcoin(ctx, master_key, taken, body.gaps or {})
+            if restored is None:
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    {"error": "already_connected", "message": "this wallet is already connected"},
+                )
+            record = restored
+        else:
+            record = await _new_bitcoin(ctx, master_key, body.display_name, config, spec)
+    # After the commit, so the job finds the connection.
+    await defer_sync(record.id)
+    return await _out_with_state(session, record, settings)
+
+
+async def _restore_bitcoin(
+    ctx: CommandContext,
+    master_key: bytes,
+    connection_id: UUID,
+    given_gaps: Mapping[str, Mapping[str, Any]],
+) -> ConnectionRecord | None:
+    """Bring a disabled connection of the same wallet back, healthy and due for a sync, with
+    the gap limits just given; None when it is not disabled (the wallet is already
+    connected). Its stored input is kept: the same fingerprint can come from the same
+    descriptors in another order, which would rename its sources (d0, d1) under the
+    addresses and gap limits already stored. Its name is kept too."""
+    connection = await lock_connection(ctx, connection_id)
+    if connection.status != "disabled":
+        return None
+    gaps = _checked_gaps(await _stored_wallet(ctx.session, master_key, connection_id), given_gaps)
+    await update_config(
+        ctx,
+        connection_id,
+        {GAPS_KEY: gaps} if gaps else None,
+        remove=() if gaps else (GAPS_KEY,),
+    )
+    await transition_status(
+        ctx, connection_id, "healthy", only_from=("disabled",), clear_error=True
+    )
+    await reset_failures(ctx, connection_id)
+    await request_sync(ctx, connection_id)
+    return await get_connection(ctx.session, connection_id)
+
+
+async def _new_bitcoin(
+    ctx: CommandContext,
+    master_key: bytes,
+    display_name: str,
+    config: dict[str, JSONValue],
+    spec: WalletInput,
+) -> ConnectionRecord:
+    created = await create_connection(
+        ctx, connector="bitcoin", display_name=display_name, config=config
+    )
+    await store_credential(ctx, master_key, created.id, DESCRIPTOR_PURPOSE, input_json(spec), None)
+    # The chain is public: there is nothing to approve, so it works at once.
+    return await set_status(ctx, created.id, "healthy")
+
+
+def _require_bitcoin(connection: ConnectionRecord) -> None:
+    if connection.connector != "bitcoin":
+        raise ConnectionNotFoundError(str(connection.id))
+
+
+async def _stored_wallet(session: AsyncSession, master_key: bytes, connection_id: UUID) -> Wallet:
+    """The wallet the stored credential describes, with the default gap limits."""
+    try:
+        stored = await load_credential(session, master_key, connection_id, DESCRIPTOR_PURPOSE)
+        if stored is None:
+            raise ValueError
+        return build_wallet(parse_input(load_input(stored.reveal())))
+    except (ValueError, FinanceValidationError, CredentialDecryptError):
+        # The message of a FinanceValidationError may describe the input: never repeated.
+        raise _unprocessable("wallet_unreadable", _WALLET_UNREADABLE) from None
+
+
+@router.patch("/{connection_id}/bitcoin/gaps", name="update_bitcoin_gaps")
+async def update_bitcoin_gaps(
+    connection_id: UUID,
+    body: BitcoinGapsUpdate,
+    request: Request,
+    session: SessionDep,
+    actor: ActorDep,
+) -> ConnectionOut:
+    """Replace the wallet's gap limits (design 5.1, 6: raise one when the balance is lower than
+    the wallet's own), and sync at once with them, the six-hour wait aside."""
+    settings = _settings(request)
+    master_key = _require_master_key(settings)
+    _require_bitcoin(await get_connection(session, connection_id))
+    gaps = _checked_gaps(await _stored_wallet(session, master_key, connection_id), body.gaps)
+    args = {"connection_id": str(connection_id)}
+    async with command_context(session, actor, "update_bitcoin_gaps", args) as ctx:
+        _require_bitcoin(await lock_connection(ctx, connection_id))
+        if gaps:
+            await update_config(ctx, connection_id, {GAPS_KEY: gaps})
+        else:
+            await update_config(ctx, connection_id, remove=[GAPS_KEY])
+        # As "Sync now" does: recorded before the job is queued.
+        await request_sync(ctx, connection_id)
+        record = await get_connection(session, connection_id)
+    await defer_sync(connection_id)
+    return await _out_with_state(session, record, settings)

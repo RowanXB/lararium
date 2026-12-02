@@ -1,16 +1,28 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useEffect, useId, useState } from "react";
 
 import {
+  type AccountTypeOut,
   authorizeConnection,
+  type BinanceConnectionCreateWritable,
+  type BitcoinPreviewInWritable,
+  type BitcoinPreviewOut,
+  type BitcoinStateOut,
+  type BitcoinWalletCreateWritable,
   type ConnectionOut,
+  createBinanceConnection,
+  createBitcoinConnection,
   createEtoroConnection,
   createIbkrConnection,
   createMonzoConnection,
   createTrading212Connection,
   disableConnection,
+  listAccounts,
   listConnections,
+  previewBitcoinWallet,
   syncConnectionNow,
+  updateBinanceConnection,
+  updateBitcoinGaps,
   updateEtoroConnection,
   updateIbkrConnection,
   updateTrading212Connection,
@@ -18,6 +30,7 @@ import {
   uploadIbkrStatement,
   uploadTrading212Export,
 } from "../api";
+import { LabelledSelect } from "../components/LabelledSelect";
 import { TextField } from "../components/TextField";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -367,7 +380,193 @@ function UploadStatement({
   );
 }
 
-function ConnectionCard({ connection }: { connection: ConnectionOut }) {
+type BinanceKeyType = BinanceConnectionCreateWritable["key_type"];
+type BinanceKey = Omit<BinanceConnectionCreateWritable, "display_name">;
+
+const BINANCE_KEY_TYPES: { value: BinanceKeyType; label: string }[] = [
+  { value: "hmac", label: "HMAC" },
+  { value: "ed25519", label: "Ed25519" },
+];
+
+// A PEM key has line breaks that a password input would strip, so it is a textarea that
+// masks its text instead.
+function PrivateKeyField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const id = useId();
+  return (
+    <div className="grid gap-1.5">
+      <Label htmlFor={id}>Private key</Label>
+      <textarea
+        id={id}
+        value={value}
+        required
+        rows={3}
+        autoComplete="off"
+        spellCheck={false}
+        onChange={(event) => onChange(event.target.value)}
+        style={{ WebkitTextSecurity: "disc" } as React.CSSProperties}
+        className="w-full min-w-0 rounded-lg border border-input bg-transparent px-2.5 py-1 text-base outline-none md:text-sm"
+      />
+    </div>
+  );
+}
+
+// Every secret is cleared as soon as it is sent, whether the request then succeeds or fails;
+// the request variables are dropped from the mutation cache (gcTime 0 and reset).
+function useBinanceKeyForm(
+  send: (key: BinanceKey) => Promise<unknown>,
+  onDone: () => void,
+  doneMessage: string,
+) {
+  const [keyType, setKeyType] = useState<BinanceKeyType>("hmac");
+  const [apiKey, setApiKey] = useState("");
+  const [apiSecret, setApiSecret] = useState("");
+  const [privateKey, setPrivateKey] = useState("");
+  const [passphrase, setPassphrase] = useState("");
+  const [error, setError] = useState<string>();
+  const [done, setDone] = useState<string>();
+  const mutation = useMutation({
+    gcTime: 0,
+    mutationFn: send,
+    onSuccess: () => {
+      setDone(doneMessage);
+      onDone();
+    },
+    onError: (failure) => setError(errorMessage(failure)),
+  });
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    setError(undefined);
+    setDone(undefined);
+    mutation.mutate(
+      keyType === "hmac"
+        ? { key_type: keyType, api_key: apiKey.trim(), api_secret: apiSecret.trim() }
+        : {
+            key_type: keyType,
+            api_key: apiKey.trim(),
+            private_key: privateKey,
+            ...(passphrase ? { private_key_passphrase: passphrase } : {}),
+          },
+      { onSettled: () => mutation.reset() },
+    );
+    setApiKey("");
+    setApiSecret("");
+    setPrivateKey("");
+    setPassphrase("");
+  }
+  const fields = (
+    <>
+      <LabelledSelect
+        label="Key type"
+        value={keyType}
+        options={BINANCE_KEY_TYPES}
+        onChange={setKeyType}
+      />
+      <TextField
+        label="API key"
+        type="password"
+        autoComplete="off"
+        value={apiKey}
+        onChange={setApiKey}
+        required
+      />
+      {keyType === "hmac" ? (
+        <TextField
+          label="Secret key"
+          type="password"
+          autoComplete="off"
+          value={apiSecret}
+          onChange={setApiSecret}
+          required
+        />
+      ) : (
+        <>
+          <PrivateKeyField value={privateKey} onChange={setPrivateKey} />
+          <TextField
+            label="Passphrase (optional)"
+            type="password"
+            autoComplete="new-password"
+            value={passphrase}
+            onChange={setPassphrase}
+          />
+        </>
+      )}
+    </>
+  );
+  return { fields, submit, error, done, pending: mutation.isPending };
+}
+
+function formatUtc(iso: string): string {
+  return new Date(iso).toISOString().slice(0, 16).replace("T", " ");
+}
+
+function BinanceState({
+  state,
+  accountNames,
+}: {
+  state: NonNullable<ConnectionOut["binance"]>;
+  accountNames: Map<string, string>;
+}) {
+  return (
+    <div className="space-y-2">
+      {state.wallets.length > 0 && (
+        <p className="text-sm">Wallets: {state.wallets.join(", ")}</p>
+      )}
+      {!state.first_sync_done && (
+        <p role="status" className="text-sm font-medium">
+          First sync in progress
+        </p>
+      )}
+      {state.differences.length > 0 && (
+        <ul className="space-y-1 text-sm text-amber-600">
+          {state.differences.map((difference) => (
+            <li key={`${difference.account_id}/${difference.symbol}/${difference.from_at}`}>
+              {`${accountNames.get(difference.account_id) ?? "Binance account"}: ${difference.symbol}, ${formatUtc(difference.from_at)} to ${formatUtc(difference.to_at)} (UTC)`}
+            </li>
+          ))}
+        </ul>
+      )}
+      {state.flags.map((flag) => (
+        <p key={flag} className="text-sm text-amber-600">
+          {flag}
+        </p>
+      ))}
+    </div>
+  );
+}
+
+function UpdateBinanceKeyForm({ connection }: { connection: ConnectionOut }) {
+  const queryClient = useQueryClient();
+  const form = useBinanceKeyForm(
+    async (body) =>
+      await updateBinanceConnection({
+        path: { connection_id: connection.id },
+        body,
+        throwOnError: true,
+      }),
+    () => void queryClient.invalidateQueries({ queryKey: ["connections"] }),
+    "Key updated",
+  );
+  return (
+    <form aria-label="Update key" onSubmit={form.submit} className="grid gap-4 sm:grid-cols-3">
+      {form.fields}
+      <div className="flex items-center gap-3 sm:col-span-3">
+        <Button type="submit" variant="outline" disabled={form.pending}>
+          Update key
+        </Button>
+        {form.error && <p className="text-sm text-destructive">{form.error}</p>}
+        {form.done && <p role="status" className="text-sm">{form.done}</p>}
+      </div>
+    </form>
+  );
+}
+
+function ConnectionCard({
+  connection,
+  accountNames,
+}: {
+  connection: ConnectionOut;
+  accountNames: Map<string, string>;
+}) {
   const queryClient = useQueryClient();
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["connections"] });
   const path = { connection_id: connection.id };
@@ -432,12 +631,12 @@ function ConnectionCard({ connection }: { connection: ConnectionOut }) {
           <p className="text-sm text-destructive">Last error: {connection.last_error}</p>
         )}
         {connection.warnings.map((warning) => (
-          <p key={warning} className="text-sm text-amber-600">
+          <p key={warning} className="text-sm text-warning">
             {warning}
           </p>
         ))}
         {expiry && (
-          <p className={expiry.soon ? "text-sm font-medium text-amber-600" : "text-sm"}>
+          <p className={expiry.soon ? "text-sm font-medium text-warning" : "text-sm"}>
             Token expires on {expiry.date}
           </p>
         )}
@@ -461,6 +660,14 @@ function ConnectionCard({ connection }: { connection: ConnectionOut }) {
           <p role="alert" className="text-sm text-destructive">
             eToro rejected the keys. Update them to resume syncing.
           </p>
+        )}
+        {connection.binance && (
+          <BinanceState state={connection.binance} accountNames={accountNames} />
+        )}
+        {connection.connector === "binance" && <UpdateBinanceKeyForm connection={connection} />}
+        {connection.bitcoin && <BitcoinState state={connection.bitcoin} />}
+        {connection.bitcoin && connection.bitcoin.form !== "addresses" && (
+          <UpdateBitcoinGapsForm connection={connection} />
         )}
         {isIbkr && <UpdateIbkrTokenForm connection={connection} />}
         {isTrading212 && <UpdateTrading212KeysForm connection={connection} />}
@@ -486,7 +693,13 @@ function ConnectionCard({ connection }: { connection: ConnectionOut }) {
   );
 }
 
-function AddMonzoForm({ redirectUri }: { redirectUri: string | undefined }) {
+function AddMonzoForm({
+  redirectUri,
+  onAdded,
+}: {
+  redirectUri: string | undefined;
+  onAdded?: () => void;
+}) {
   const queryClient = useQueryClient();
   const [displayName, setDisplayName] = useState("");
   const [clientId, setClientId] = useState("");
@@ -506,6 +719,7 @@ function AddMonzoForm({ redirectUri }: { redirectUri: string | undefined }) {
       setDisplayName("");
       setClientId("");
       await queryClient.invalidateQueries({ queryKey: ["connections"] });
+      onAdded?.();
     },
     onError: (failure) => setError(errorMessage(failure)),
   });
@@ -564,7 +778,7 @@ function AddMonzoForm({ redirectUri }: { redirectUri: string | undefined }) {
   );
 }
 
-function AddIbkrForm() {
+function AddIbkrForm({ onAdded }: { onAdded?: () => void }) {
   const queryClient = useQueryClient();
   const [displayName, setDisplayName] = useState("");
   const form = useIbkrCredentialsForm(
@@ -580,6 +794,7 @@ function AddIbkrForm() {
     () => {
       setDisplayName("");
       void queryClient.invalidateQueries({ queryKey: ["connections"] });
+      onAdded?.();
     },
     { doneMessage: "Interactive Brokers connected" },
   );
@@ -613,11 +828,15 @@ function AddIbkrForm() {
   );
 }
 
-function AddTrading212Form() {
+function AddTrading212Form({
+  kind,
+  onAdded,
+}: {
+  kind: "invest" | "isa";
+  onAdded?: () => void;
+}) {
   const queryClient = useQueryClient();
-  const kindId = useId();
   const [displayName, setDisplayName] = useState("");
-  const [kind, setKind] = useState<"invest" | "isa">("invest");
   const form = useKeysForm(
     TRADING212_KEYS,
     async (keys) =>
@@ -628,6 +847,7 @@ function AddTrading212Form() {
     () => {
       setDisplayName("");
       void queryClient.invalidateQueries({ queryKey: ["connections"] });
+      onAdded?.();
     },
     "Trading 212 connected",
   );
@@ -643,18 +863,6 @@ function AddTrading212Form() {
           className="grid gap-4 sm:grid-cols-2"
         >
           <TextField label="Display name" value={displayName} onChange={setDisplayName} required />
-          <div className="grid gap-1.5">
-            <Label htmlFor={kindId}>Account type</Label>
-            <select
-              id={kindId}
-              value={kind}
-              onChange={(event) => setKind(event.target.value === "isa" ? "isa" : "invest")}
-              className="h-9 rounded-md border bg-transparent px-3 text-sm"
-            >
-              <option value="invest">Invest</option>
-              <option value="isa">Stocks ISA</option>
-            </select>
-          </div>
           {form.fields}
           <p className="text-sm text-muted-foreground sm:col-span-2">
             Create an API key in the Trading 212 app under Settings → API (Beta), for this account
@@ -673,7 +881,7 @@ function AddTrading212Form() {
   );
 }
 
-function AddEtoroForm() {
+function AddEtoroForm({ onAdded }: { onAdded?: () => void }) {
   const queryClient = useQueryClient();
   const [displayName, setDisplayName] = useState("");
   const form = useKeysForm(
@@ -686,6 +894,7 @@ function AddEtoroForm() {
     () => {
       setDisplayName("");
       void queryClient.invalidateQueries({ queryKey: ["connections"] });
+      onAdded?.();
     },
     "eToro connected",
   );
@@ -715,6 +924,427 @@ function AddEtoroForm() {
   );
 }
 
+function AddBinanceForm({ onAdded }: { onAdded?: () => void }) {
+  const queryClient = useQueryClient();
+  const [displayName, setDisplayName] = useState("");
+  const form = useBinanceKeyForm(
+    async (key) =>
+      await createBinanceConnection({
+        body: { display_name: displayName.trim(), ...key },
+        throwOnError: true,
+      }),
+    () => {
+      setDisplayName("");
+      void queryClient.invalidateQueries({ queryKey: ["connections"] });
+      onAdded?.();
+    },
+    "Binance connected",
+  );
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Add Binance</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <form aria-label="Add Binance" onSubmit={form.submit} className="grid gap-4 sm:grid-cols-2">
+          <TextField label="Display name" value={displayName} onChange={setDisplayName} required />
+          {form.fields}
+          <p className="text-sm text-muted-foreground sm:col-span-2">
+            Create an API key on Binance with only <strong>Enable Reading</strong> ticked. Any
+            other permission is refused.
+          </p>
+          <div className="flex items-center gap-3 sm:col-span-2">
+            <Button type="submit" disabled={form.pending}>
+              Add Binance
+            </Button>
+            {form.error && <p className="text-sm text-destructive">{form.error}</p>}
+            {form.done && <p role="status" className="text-sm">{form.done}</p>}
+          </div>
+        </form>
+      </CardContent>
+    </Card>
+  );
+}
+
+type WalletForm = BitcoinPreviewInWritable["form"];
+type ElectrumType = NonNullable<BitcoinPreviewInWritable["electrum_type"]>;
+
+const WALLET_FORMS: { value: WalletForm; label: string }[] = [
+  { value: "electrum", label: "Electrum master public key" },
+  { value: "descriptor", label: "Output descriptor" },
+  { value: "addresses", label: "Address list" },
+];
+
+const ELECTRUM_TYPES: { value: ElectrumType; label: string }[] = [
+  { value: "single", label: "Standard" },
+  { value: "multisig", label: "Multi-signature" },
+  { value: "2fa", label: "Two-factor authentication" },
+  { value: "old", label: "Old seed (Electrum 1.x)" },
+];
+
+// How long typing pauses before the first address is derived again.
+const PREVIEW_DELAY_MS = 300;
+
+// One entry per line: a seed phrase pasted on one line stays one entry, so the server
+// recognises it (and refuses it) instead of seeing twelve short words.
+function lines(text: string): string[] {
+  return text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+function MultilineField({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const id = useId();
+  return (
+    <div className="grid gap-1.5 sm:col-span-2">
+      <Label htmlFor={id}>{label}</Label>
+      <textarea
+        id={id}
+        value={value}
+        required
+        rows={2}
+        autoComplete="off"
+        spellCheck={false}
+        onChange={(event) => onChange(event.target.value)}
+        className="w-full min-w-0 rounded-lg border border-input bg-transparent px-2.5 py-1 font-mono text-base outline-none md:text-sm"
+      />
+    </div>
+  );
+}
+
+// The gap limits of the first descriptor (an Electrum wallet's only one), as the API takes
+// them; an empty field keeps the default.
+function firstGaps(receiving: string, change: string): Record<string, number> {
+  const branches: Record<string, number> = {};
+  if (receiving.trim()) branches["0"] = Number(receiving.trim());
+  if (change.trim()) branches["1"] = Number(change.trim());
+  return branches;
+}
+
+function GapFields({
+  receiving,
+  change,
+  onReceiving,
+  onChange,
+}: {
+  receiving: string;
+  change: string;
+  onReceiving: (value: string) => void;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <>
+      <TextField
+        label="Receiving gap limit"
+        type="number"
+        value={receiving}
+        onChange={onReceiving}
+      />
+      <TextField label="Change gap limit" type="number" value={change} onChange={onChange} />
+      <p className="text-sm text-muted-foreground sm:col-span-2">
+        Compare the balance with Electrum's. If it is lower, raise the gap limit.
+      </p>
+    </>
+  );
+}
+
+// The keys, descriptors and addresses are cleared as soon as they are sent, whether the request
+// then succeeds or fails; the request variables are dropped from the mutation cache (gcTime 0
+// and reset). The preview's request is never cached: it is sent directly.
+function AddBitcoinForm({ onAdded }: { onAdded?: () => void }) {
+  const queryClient = useQueryClient();
+  const [displayName, setDisplayName] = useState("");
+  const [walletForm, setWalletForm] = useState<WalletForm>("electrum");
+  const [electrumType, setElectrumType] = useState<ElectrumType>("single");
+  const [material, setMaterial] = useState("");
+  const [threshold, setThreshold] = useState("");
+  const [receivingGap, setReceivingGap] = useState("");
+  const [changeGap, setChangeGap] = useState("");
+  const [preview, setPreview] = useState<BitcoinPreviewOut>();
+  const [previewError, setPreviewError] = useState<string>();
+  const [error, setError] = useState<string>();
+  const [done, setDone] = useState<string>();
+
+  const entries = lines(material);
+  const isMultisig = walletForm === "electrum" && electrumType === "multisig";
+  const wallet: BitcoinPreviewInWritable =
+    walletForm === "electrum"
+      ? {
+          form: walletForm,
+          electrum_type: electrumType,
+          keys: entries,
+          ...(isMultisig && threshold ? { threshold: Number(threshold) } : {}),
+        }
+      : walletForm === "descriptor"
+        ? { form: walletForm, descriptors: entries }
+        : { form: walletForm, addresses: entries };
+  const walletKey = JSON.stringify(wallet);
+
+  // Keyed by the wallet's JSON: the object itself is new on every render.
+  useEffect(() => {
+    setPreview(undefined);
+    setPreviewError(undefined);
+    const body = JSON.parse(walletKey) as BitcoinPreviewInWritable;
+    const given = body.keys ?? body.descriptors ?? body.addresses ?? [];
+    if (given.length === 0) return;
+    let current = true;
+    const timer = setTimeout(() => {
+      previewBitcoinWallet({ body, throwOnError: true }).then(
+        (response) => current && setPreview(response.data),
+        (failure: unknown) => current && setPreviewError(errorMessage(failure)),
+      );
+    }, PREVIEW_DELAY_MS);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [walletKey]);
+
+  const mutation = useMutation({
+    gcTime: 0,
+    mutationFn: async (body: BitcoinWalletCreateWritable) =>
+      await createBitcoinConnection({ body, throwOnError: true }),
+    onSuccess: () => {
+      setDone("Bitcoin wallet connected");
+      setDisplayName("");
+      setThreshold("");
+      setReceivingGap("");
+      setChangeGap("");
+      void queryClient.invalidateQueries({ queryKey: ["connections"] });
+      onAdded?.();
+    },
+    onError: (failure) => setError(errorMessage(failure)),
+  });
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    setError(undefined);
+    setDone(undefined);
+    const branches = firstGaps(receivingGap, changeGap);
+    mutation.mutate(
+      {
+        display_name: displayName.trim(),
+        ...wallet,
+        // The gap limits apply to the first descriptor; an address list has none.
+        ...(walletForm !== "addresses" && Object.keys(branches).length > 0
+          ? { gaps: { d0: branches } }
+          : {}),
+      },
+      { onSettled: () => mutation.reset() },
+    );
+    setMaterial("");
+  }
+
+  const materialLabel =
+    walletForm === "descriptor"
+      ? "Output descriptors (one per line)"
+      : walletForm === "addresses"
+        ? "Addresses (one per line)"
+        : electrumType === "single" || electrumType === "old"
+          ? "Master public key"
+          : "Master public keys (one per line)";
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Add Bitcoin wallet</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <form
+          aria-label="Add Bitcoin wallet"
+          onSubmit={submit}
+          className="grid gap-4 sm:grid-cols-2"
+        >
+          <TextField label="Display name" value={displayName} onChange={setDisplayName} required />
+          <LabelledSelect
+            label="Wallet form"
+            value={walletForm}
+            options={WALLET_FORMS}
+            onChange={setWalletForm}
+          />
+          {walletForm === "electrum" && (
+            <LabelledSelect
+              label="Wallet type"
+              value={electrumType}
+              options={ELECTRUM_TYPES}
+              onChange={setElectrumType}
+            />
+          )}
+          {isMultisig && (
+            <TextField
+              label="Signatures required"
+              type="number"
+              value={threshold}
+              onChange={setThreshold}
+              required
+            />
+          )}
+          <MultilineField label={materialLabel} value={material} onChange={setMaterial} />
+          {walletForm === "electrum" && (
+            <p className="text-sm text-muted-foreground sm:col-span-2">
+              In Electrum: Wallet → Information → Master Public Key. Never enter your seed
+              phrase.
+            </p>
+          )}
+          <p className="text-sm text-muted-foreground sm:col-span-2">
+            Lightning channel balances can't be seen from a public key; record them as a manual
+            account.
+          </p>
+          {preview && (
+            <p role="status" className="text-sm sm:col-span-2">
+              First receiving address ({preview.script_type}):{" "}
+              <code className="break-all">{preview.first_receiving_address}</code>. Check that
+              it is the first address your wallet shows.
+            </p>
+          )}
+          {previewError && (
+            <p className="text-sm text-destructive sm:col-span-2">{previewError}</p>
+          )}
+          {walletForm !== "addresses" && (
+            <details className="sm:col-span-2">
+              <summary className="cursor-pointer text-sm">Advanced</summary>
+              <div className="mt-3 grid gap-4 sm:grid-cols-2">
+                <GapFields
+                  receiving={receivingGap}
+                  change={changeGap}
+                  onReceiving={setReceivingGap}
+                  onChange={setChangeGap}
+                />
+              </div>
+            </details>
+          )}
+          <div className="flex items-center gap-3 sm:col-span-2">
+            <Button type="submit" disabled={mutation.isPending}>
+              Add Bitcoin wallet
+            </Button>
+            {error && <p className="text-sm text-destructive">{error}</p>}
+            {done && <p role="status" className="text-sm">{done}</p>}
+          </div>
+        </form>
+      </CardContent>
+    </Card>
+  );
+}
+
+function UpdateBitcoinGapsForm({ connection }: { connection: ConnectionOut }) {
+  const queryClient = useQueryClient();
+  const stored = connection.bitcoin?.gaps.d0 ?? {};
+  const [receiving, setReceiving] = useState(stored["0"]?.toString() ?? "");
+  const [change, setChange] = useState(stored["1"]?.toString() ?? "");
+  const [error, setError] = useState<string>();
+  const [done, setDone] = useState<string>();
+  const mutation = useMutation({
+    mutationFn: async (branches: Record<string, number>) => {
+      // The PATCH replaces the whole map, and this form edits only the first descriptor's
+      // limits: every other descriptor's are sent back as stored. Every field empty restores
+      // the first descriptor's defaults.
+      const { d0: _first, ...others } = connection.bitcoin?.gaps ?? {};
+      const gaps = Object.keys(branches).length > 0 ? { ...others, d0: branches } : others;
+      return await updateBitcoinGaps({
+        path: { connection_id: connection.id },
+        body: { gaps },
+        throwOnError: true,
+      });
+    },
+    onSuccess: () => {
+      setDone("Gap limits saved; syncing");
+      void queryClient.invalidateQueries({ queryKey: ["connections"] });
+    },
+    onError: (failure) => setError(errorMessage(failure)),
+  });
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    setError(undefined);
+    setDone(undefined);
+    mutation.mutate(firstGaps(receiving, change));
+  }
+  return (
+    <form aria-label="Gap limits" onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
+      <p className="text-sm font-medium sm:col-span-2">Gap limits</p>
+      <GapFields
+        receiving={receiving}
+        change={change}
+        onReceiving={setReceiving}
+        onChange={setChange}
+      />
+      <div className="flex items-center gap-3 sm:col-span-2">
+        <Button type="submit" variant="outline" disabled={mutation.isPending}>
+          Save gap limits
+        </Button>
+        {error && <p className="text-sm text-destructive">{error}</p>}
+        {done && <p role="status" className="text-sm">{done}</p>}
+      </div>
+    </form>
+  );
+}
+
+function BitcoinState({ state }: { state: BitcoinStateOut }) {
+  const form = WALLET_FORMS.find((option) => option.value === state.form)?.label ?? state.form;
+  const kind = ELECTRUM_TYPES.find((option) => option.value === state.electrum_type)?.label;
+  return (
+    <div className="space-y-1 text-sm">
+      <p>{kind ? `${form}, ${kind}` : form}</p>
+      <p>
+        {`Addresses scanned: ${state.scanned.receiving} receiving, ${state.scanned.change} change;` +
+          ` used: ${state.used.receiving} receiving, ${state.used.change} change`}
+      </p>
+      <p className={state.last_check && state.last_check !== "agrees" ? "text-warning" : undefined}>
+        {state.last_check ? `Last balance check: ${state.last_check}` : "Not checked yet"}
+      </p>
+      <p>{`Unconfirmed transactions waiting: ${state.unconfirmed}`}</p>
+      <p className="text-muted-foreground">{`Server: ${state.server}`}</p>
+    </div>
+  );
+}
+
+// The form that connects an account type's API; onAdded runs once the connection exists.
+export function ConnectForm({ type, onAdded }: { type: AccountTypeOut; onAdded?: () => void }) {
+  const connector = type.api?.connector;
+  const connections = useQuery({
+    queryKey: ["connections"],
+    queryFn: async () => (await listConnections({ throwOnError: true })).data,
+    enabled: connector === "monzo",
+  });
+  switch (connector) {
+    case "monzo":
+      return (
+        <AddMonzoForm
+          redirectUri={
+            connections.data?.find((connection) => connection.redirect_uri)?.redirect_uri ??
+            undefined
+          }
+          onAdded={onAdded}
+        />
+      );
+    case "ibkr":
+      return <AddIbkrForm onAdded={onAdded} />;
+    case "trading212":
+      return (
+        <AddTrading212Form
+          kind={type.api?.config.account_kind === "isa" ? "isa" : "invest"}
+          onAdded={onAdded}
+        />
+      );
+    case "etoro":
+      return <AddEtoroForm onAdded={onAdded} />;
+    case "binance":
+      return <AddBinanceForm onAdded={onAdded} />;
+    case "bitcoin":
+      return <AddBitcoinForm onAdded={onAdded} />;
+    default:
+      return null;
+  }
+}
+
 export function ConnectionsPage() {
   const connections = useQuery({
     queryKey: ["connections"],
@@ -727,6 +1357,14 @@ export function ConnectionsPage() {
   const callbackError = new URLSearchParams(window.location.search).get("error");
   const banner = callbackError ? CALLBACK_ERRORS[callbackError] : undefined;
   const list = connections.data ?? [];
+  const hasDifferences = list.some((connection) => connection.binance?.differences.length);
+  // Only fetched when a difference needs an account's name.
+  const accounts = useQuery({
+    queryKey: ["accounts"],
+    queryFn: async () => (await listAccounts({ throwOnError: true })).data,
+    enabled: hasDifferences,
+  });
+  const accountNames = new Map((accounts.data ?? []).map((account) => [account.id, account.name]));
 
   return (
     <div className="space-y-6">
@@ -739,14 +1377,13 @@ export function ConnectionsPage() {
         <p className="text-sm text-destructive">{errorMessage(connections.error)}</p>
       )}
       {list.map((connection) => (
-        <ConnectionCard key={connection.id} connection={connection} />
+        <ConnectionCard key={connection.id} connection={connection} accountNames={accountNames} />
       ))}
-      <AddMonzoForm
-        redirectUri={list.find((connection) => connection.redirect_uri)?.redirect_uri ?? undefined}
-      />
-      <AddIbkrForm />
-      <AddTrading212Form />
-      <AddEtoroForm />
+      {connections.isSuccess && list.length === 0 && (
+        <p className="text-sm text-muted-foreground">
+          No connections yet. Connect a bank or broker from Accounts → Add account.
+        </p>
+      )}
     </div>
   );
 }

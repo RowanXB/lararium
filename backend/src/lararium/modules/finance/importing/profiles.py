@@ -1,6 +1,21 @@
 """Parse profiles: how to read one institution's statement files, stored as data.
 
 A profile's config is validated here, before it is stored; parsers trust it.
+
+A CSV profile's family_notes (account family identifier design §5.9, owner's decision
+2026-11-27) reads whether a row moved money within its account's family from a column
+that says so: Trading 212's History CSV gives a deposit or withdrawal between its own
+accounts empty Notes, and an external one a transaction id or the bank account it went
+to. The row then stores the answer typed (family_move), and commit posts a move within
+the family naming the family, and one outside it as never a family move's counterpart.
+Notes of another form are a row error: the source changed, and a guess could pair a bank
+top-up with an internal move.
+
+A config lists two sets of type codes, which are not the same: `card_types` are the codes
+that are not bank transfers (card, cash machine, cheque, interest), for transfer matching;
+`card_payment_types` are the codes of a payment made by card, which decide whether a positive
+row is a card refund. A cash machine, cheque or interest code is in the first and not the
+second.
 """
 
 import re
@@ -116,6 +131,15 @@ def is_bank_transfer(card_types: list[str], bank_type: str | None, card_number: 
     return bank_type is None or bank_type.strip() not in card_types
 
 
+def is_card_payment(
+    card_payment_types: list[str], bank_type: str | None, card_number: str | None
+) -> bool:
+    """Whether a row with this type code, paid with this card if any, is a card payment."""
+    if card_number is not None:
+        return True
+    return bank_type is not None and bank_type.strip() in card_payment_types
+
+
 class AmountFormat(BaseModel):
     model_config = _CONFIG
 
@@ -228,6 +252,22 @@ def _check_pattern(pattern: str) -> str:
 type Pattern = Annotated[str, Field(min_length=1, max_length=500), AfterValidator(_check_pattern)]
 
 
+def _check_period_pattern(pattern: str) -> str:
+    try:
+        compiled = re.compile(pattern)
+    except re.error as error:
+        raise ValueError(f"not a regular expression: {error}") from None
+    missing = [name for name in ("start", "end") if name not in compiled.groupindex]
+    if missing:
+        raise ValueError(f"the file name pattern lacks the named groups: {', '.join(missing)}")
+    return pattern
+
+
+type PeriodPattern = Annotated[
+    str, Field(min_length=1, max_length=500), AfterValidator(_check_period_pattern)
+]
+
+
 class CsvExtract(BaseModel):
     """Typed fields read out of one column: the first pattern that matches a non-empty cell
     in full fills the fields its named groups name (those that match); a cell no pattern
@@ -240,6 +280,52 @@ class CsvExtract(BaseModel):
 
     def fields(self) -> set[str]:
         return {name for pattern in self.patterns for name in re.compile(pattern).groupindex}
+
+
+def _check_regex(pattern: str) -> str:
+    try:
+        re.compile(pattern)
+    except re.error as error:
+        raise ValueError(f"not a regular expression: {error}") from None
+    return pattern
+
+
+# A pattern a whole cell is matched against; the empty one matches an empty cell.
+type CellPattern = Annotated[str, Field(max_length=500), AfterValidator(_check_regex)]
+type CellPatterns = Annotated[list[CellPattern], Field(min_length=1, max_length=10)]
+
+
+class FamilyNotes(BaseModel):
+    """Whether a row moved money within its account's family, as `column` says (account
+    family identifier design §5.9): for a row whose type (the type column's value) is one
+    of `types`, a stripped cell matching one of `within` in full is a move within the
+    family (family_move true), one matching one of `outside` a movement outside it (false),
+    and any other a row error naming the column and the rule, never the value. Every other
+    row's family_move is None: the profile says nothing of it."""
+
+    model_config = _CONFIG
+
+    column: str
+    types: Annotated[
+        list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]],
+        Field(min_length=1, max_length=20),
+    ]
+    within: CellPatterns
+    outside: CellPatterns
+
+    def family_move(self, bank_type: str | None, cell: str) -> bool | None:
+        """The row's family_move; ValueError for a cell neither list matches."""
+        if bank_type is None or bank_type.strip() not in self.types:
+            return None
+        text = cell.strip()
+        if any(re.fullmatch(pattern, text) for pattern in self.within):
+            return True
+        if any(re.fullmatch(pattern, text) for pattern in self.outside):
+            return False
+        raise ValueError(
+            f"{self.column}: the cell is of no form family_notes knows (within the family or "
+            "outside it)"
+        )
 
 
 class CsvProfileConfig(BaseModel):
@@ -264,6 +350,7 @@ class CsvProfileConfig(BaseModel):
     sign: Sign = "inflow_positive"
     amount_format: AmountFormat = AmountFormat()
     card_types: CardTypes = Field(default_factory=list[str])
+    card_payment_types: CardTypes = Field(default_factory=list[str])
     # A row whose description is one of these pays interest, for a bank that prints no type
     # codes (LemFi).
     interest_descriptions: list[str] = Field(default_factory=list[str])
@@ -271,14 +358,28 @@ class CsvProfileConfig(BaseModel):
     # The currency of every row, for a file that states it once, not per row (LemFi's
     # column labels, "Money in (GBP)"): rather than the one picked at upload.
     currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")] | None = None
+    # Searched in the uploaded file's name, for a bank that names its export by the period
+    # chosen (Trading 212): named groups start and end, ISO dates (YYYY-MM-DD). A match is the
+    # file's period, listed in full but for its last day, which the export may have been
+    # taken partway through.
+    period_from_filename: PeriodPattern | None = None
+    family_notes: FamilyNotes | None = None
 
     def read_columns(self) -> list[str]:
-        """Every column the profile reads: mapped, filtered on or extracted from."""
+        """Every column the profile reads: mapped, filtered on, extracted from or read for
+        family_notes."""
         return [
             *self.columns.names(),
             *self.include_only,
             *(extract.column for extract in self.extract),
+            *([] if self.family_notes is None else [self.family_notes.column]),
         ]
+
+    @model_validator(mode="after")
+    def _family_notes_need_types(self) -> Self:
+        if self.family_notes is not None and self.columns.type is None:
+            raise ValueError("family_notes applies to rows by their type: map the type column")
+        return self
 
     @model_validator(mode="after")
     def _one_currency_source(self) -> Self:
@@ -342,6 +443,7 @@ class OfxProfileConfig(BaseModel):
     timezone: TimezoneName | None = None
     # OFX's own TRNTYPE codes for them.
     card_types: CardTypes = Field(default_factory=lambda: ["POS", "ATM", "CHECK"])
+    card_payment_types: CardTypes = Field(default_factory=lambda: ["POS"])
 
 
 class QifProfileConfig(BaseModel):
@@ -355,6 +457,7 @@ class QifProfileConfig(BaseModel):
     sign: Sign = "inflow_positive"
     timezone: TimezoneName | None = None
     card_types: CardTypes = Field(default_factory=list[str])
+    card_payment_types: CardTypes = Field(default_factory=list[str])
 
 
 class PdfProfileConfig(BaseModel):
@@ -372,6 +475,7 @@ class PdfProfileConfig(BaseModel):
     ]
     timezone: TimezoneName | None = None
     card_types: CardTypes = Field(default_factory=list[str])
+    card_payment_types: CardTypes = Field(default_factory=list[str])
 
 
 type ProfileConfigModel = CsvProfileConfig | OfxProfileConfig | QifProfileConfig | PdfProfileConfig
