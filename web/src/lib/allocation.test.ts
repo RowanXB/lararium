@@ -80,7 +80,8 @@ it("test groups valued holdings by asset class, largest first", () => {
     ["Cash", "1000.75", ["GBP", "USD"]],
   ]);
   expect(result.total).toBe("8000.75");
-  expect(result.assets).toBe("8000.75");
+  // Grouped by class, the broker's -500 USD nets into Cash: nothing shown is owed.
+  expect([result.held, result.owed]).toEqual(["8000.75", "0"]);
   expect(result.missing.map((h) => h.symbol)).toEqual(["BTC"]);
 });
 
@@ -97,7 +98,7 @@ it("test groups by account, and a group below zero is not held", () => {
     ["CARD", "-900.00"],
   ]);
   expect(result.total).toBe("7100.75");
-  expect(result.assets).toBe("8000.75");
+  expect([result.held, result.owed]).toEqual(["8000.75", "-900.00"]);
 });
 
 it("test groups money by its own currency and other assets by their price's", () => {
@@ -146,4 +147,29 @@ it("test a second dimension splits each group, its parts summing to it", () => {
     ["Cash", "1000.75", [["BANK", "1500.75"], ["BROKER", "-500.00"]]],
   ]);
   expect(allocate(HOLDINGS, ["kind"], LOOKUP).groups[0].children).toEqual([]);
+});
+
+it("test held and owed are of the parts shown, not of the groups netting them", () => {
+  const result = allocate(HOLDINGS, ["kind", "account"], LOOKUP);
+
+  // Cash nets the broker's -500 USD, which its parts show apart.
+  expect([result.total, result.held, result.owed]).toEqual(["8000.75", "8500.75", "-500.00"]);
+});
+
+it("test a group netting to zero is kept while it has parts that don't", () => {
+  const result = allocate(
+    [holding("bank", "gbp", "500.00"), holding("card", "gbp", "-500.00")],
+    ["kind", "account"],
+    LOOKUP,
+  );
+
+  expect(
+    result.groups.map((g) => [g.name, g.value, g.children.map((c) => [c.name, c.value])]),
+  ).toEqual([["Cash", "0.00", [["BANK", "500.00"], ["CARD", "-500.00"]]]]);
+  expect([result.total, result.held, result.owed]).toEqual(["0.00", "500.00", "-500.00"]);
+  // By class alone it is one balance of nothing, and dropped.
+  expect(
+    allocate([holding("bank", "gbp", "500.00"), holding("card", "gbp", "-500.00")], ["kind"], LOOKUP)
+      .groups,
+  ).toEqual([]);
 });

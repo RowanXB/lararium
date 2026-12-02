@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 
@@ -174,4 +174,57 @@ it("test picking the second dimension as the first clears the second", async () 
   );
   expect(thenBy().queryByRole("button", { name: "Account" })).toBeNull();
   expect(rows()[0]).toBe("BrokerVWRL£6,000.0075%");
+});
+
+function pick(control: "Group by" | "Then by", name: string) {
+  return userEvent.click(
+    within(screen.getByRole("group", { name: control })).getByRole("button", { name }),
+  );
+}
+
+it("test held and owed follow the parts shown", async () => {
+  renderPage();
+  await screen.findByText("ETFs");
+  expect(screen.queryByText("Owed")).toBeNull();
+
+  await pick("Then by", "Account");
+
+  // The card is a part of Cash now: what is owed shows though Cash nets above zero.
+  expect(screen.getByText("Held").nextSibling).toHaveTextContent("£8,000.00");
+  expect(screen.getByText("Owed").nextSibling).toHaveTextContent("£500.00");
+});
+
+it("test a group netting to zero keeps its parts and takes no share", async () => {
+  vi.mocked(getHoldings).mockResolvedValue({
+    data: [HOLDINGS[0], { ...HOLDINGS[2], value: "-2000.00" }, HOLDINGS[1]],
+  } as never);
+  renderPage();
+  await screen.findByText("ETFs");
+
+  await pick("Then by", "Account");
+
+  expect(rows()).toEqual([
+    "ETFs£6,000.00100%BrokerVWRL£6,000.00100%",
+    "Cash£0.00BankGBP£2,000.00100%CardGBP-£2,000.00",
+  ]);
+});
+
+it("test a day's holdings are grouped by the accounts read with them", async () => {
+  renderPage();
+  await screen.findByText("ETFs");
+  await pick("Group by", "Institution");
+  expect(rows()).toEqual(["BrokerageVWRL£6,000.0080%", "NorthbankGBP£1,500.0020%"]);
+
+  // A sync adds a pot at Northbank; the next day read has it, and the account list with it.
+  const pot = { ...HOLDINGS[0], account_id: "a5", account_name: "Pot", value: "500.00" };
+  vi.mocked(getHoldings).mockResolvedValue({ data: [...HOLDINGS, pot] } as never);
+  const listed = (await vi.mocked(listAccounts).mock.results[0].value).data;
+  vi.mocked(listAccounts).mockResolvedValue({
+    data: [...listed, { id: "a5", institution_entity_id: "e1", institution_name: "Northbank" }],
+  } as never);
+  fireEvent.change(screen.getByLabelText("On"), { target: { value: "2026-11-30" } });
+
+  await waitFor(() =>
+    expect(rows()).toEqual(["BrokerageVWRL£6,000.0075%", "NorthbankGBP£2,000.0025%"]),
+  );
 });

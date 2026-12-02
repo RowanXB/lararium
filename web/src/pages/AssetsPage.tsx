@@ -2,22 +2,23 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useCallback, useMemo, useState } from "react";
 
-import { getHoldings, type HoldingOut, listAccounts } from "../api";
+import { getHoldings, type HoldingOut, listAccounts, listInstruments } from "../api";
 import { type Share, ShareChart } from "../components/charts/ShareChart";
 import { CurrencyPicker } from "../components/CurrencyPicker";
 import { Segmented } from "../components/Segmented";
 import { TextField } from "../components/TextField";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card";
-import { allocate, type AllocationBy, type AllocationGroup } from "../lib/allocation";
-import { allInstrumentsQuery, financeSettingsQuery, useReportCurrency } from "../lib/currency";
+import {
+  allocate,
+  type AllocationBy,
+  type AllocationGroup,
+  heldOf,
+  isAboveZero,
+} from "../lib/allocation";
+import { financeSettingsQuery, useReportCurrency } from "../lib/currency";
 import { todayForInput } from "../lib/dates";
 import { errorMessage } from "../lib/errors";
-import {
-  formatMoney,
-  negateDecimalString,
-  subtractDecimalStrings,
-  sumDecimalStrings,
-} from "../lib/format";
+import { formatMoney, isZeroDecimal, negateDecimalString } from "../lib/format";
 import { dayLabel } from "../lib/range";
 import { CHART } from "../lib/theme";
 
@@ -69,16 +70,16 @@ function MissingNotice({ missing }: { missing: HoldingOut[] }) {
   );
 }
 
-// A group's amount and its share of the whole it is in; one below zero has no share.
+// A group's amount and its share of the whole it is in; one not above zero has no share.
 function Amount({ value, whole, currency }: { value: string; whole: string; currency: string }) {
-  const owed = value.startsWith("-") || whole.startsWith("-");
+  const share = isAboveZero(value) && isAboveZero(whole);
   return (
     <span className="shrink-0 text-right tabular-nums">
       <span className={value.startsWith("-") ? "text-spending" : undefined}>
         {formatMoney(value, currency)}
       </span>
       <span className="ml-2 inline-block w-10 text-muted-foreground">
-        {owed ? "" : `${Math.round(percent(value, whole))}%`}
+        {share ? `${Math.round(percent(value, whole))}%` : ""}
       </span>
     </span>
   );
@@ -96,20 +97,18 @@ function GroupRow({
   currency: string;
 }) {
   // A part's share is of the group's parts above zero, as a group's is of the groups'.
-  const held = sumDecimalStrings(
-    group.children.filter((c) => !c.value.startsWith("-")).map((c) => c.value),
-  );
+  const held = heldOf(group.children);
   return (
     <li className="py-2 text-sm first:pt-0 last:pb-0">
       <div className="flex items-baseline justify-between gap-3">
         <span className="flex min-w-0 items-baseline gap-2">
           <span
             className="size-2 shrink-0 translate-y-[-1px] rounded-full border"
-            // A group below zero is not in the ring: an open dot, never a ring colour.
+            // A group not above zero is not in the ring: an open dot, never a ring colour.
             style={
-              group.value.startsWith("-")
-                ? { borderColor: CHART.spending }
-                : { backgroundColor: color, borderColor: color }
+              isAboveZero(group.value)
+                ? { backgroundColor: color, borderColor: color }
+                : { borderColor: group.value.startsWith("-") ? CHART.spending : CHART.text }
             }
             aria-hidden
           />
@@ -155,50 +154,52 @@ export function AssetsPage({ initialCurrency }: { initialCurrency?: string } = {
   const [currency, setCurrency] = useReportCurrency(initialCurrency);
 
   const settings = useQuery(financeSettingsQuery);
-  const instruments = useQuery(allInstrumentsQuery);
-  const accounts = useQuery({
-    queryKey: ["accounts"],
-    queryFn: async () => (await listAccounts({ throwOnError: true })).data,
-  });
+  // The accounts and instruments the holdings are grouped by, read after the holdings: every
+  // account and instrument they name is in the lists, one a sync just added too.
   const holdings = useQuery({
-    queryKey: ["holdings", currency, day],
-    queryFn: async () =>
-      (await getHoldings({ query: { date: day, currency }, throwOnError: true })).data,
+    queryKey: ["assets", currency, day],
+    queryFn: async () => {
+      const held = (await getHoldings({ query: { date: day, currency }, throwOnError: true }))
+        .data;
+      const [accounts, instruments] = await Promise.all([
+        listAccounts({ throwOnError: true }),
+        listInstruments({ query: { include_hidden: true }, throwOnError: true }),
+      ]);
+      return {
+        holdings: held,
+        lookup: {
+          instruments: new Map(instruments.data.map((i) => [i.id, i])),
+          accounts: new Map(accounts.data.map((a) => [a.id, a])),
+        },
+      };
+    },
     enabled: currency !== undefined && day !== "",
   });
-  const error = settings.error ?? instruments.error ?? accounts.error ?? holdings.error;
+  const error = settings.error ?? holdings.error;
 
-  const lookup = useMemo(
-    () =>
-      instruments.data &&
-      accounts.data && {
-        instruments: new Map(instruments.data.map((i) => [i.id, i])),
-        accounts: new Map(accounts.data.map((a) => [a.id, a])),
-      },
-    [instruments.data, accounts.data],
-  );
   const allocation = useMemo(
     () =>
       holdings.data &&
-      lookup &&
-      allocate(holdings.data, thenBy === "none" ? [by] : [by, thenBy], lookup),
-    [holdings.data, lookup, by, thenBy],
+      allocate(
+        holdings.data.holdings,
+        thenBy === "none" ? [by] : [by, thenBy],
+        holdings.data.lookup,
+      ),
+    [holdings.data, by, thenBy],
   );
-  // Each group above zero keeps its colour in the ring and the list; those below get none.
+  // Each group above zero keeps its colour in the ring and the list; the rest get none.
   const colored = useMemo(
     () =>
       (allocation?.groups ?? []).map((group, index) => ({
         group,
-        color: group.value.startsWith("-")
-          ? CHART.spending
-          : CHART.series[index % CHART.series.length],
+        color: CHART.series[index % CHART.series.length],
       })),
     [allocation],
   );
   const shares: Share[] = useMemo(
     () =>
       colored
-        .filter(({ group }) => !group.value.startsWith("-"))
+        .filter(({ group }) => isAboveZero(group.value))
         .map(({ group, color }) => ({ name: group.name, value: group.value, color })),
     [colored],
   );
@@ -206,7 +207,6 @@ export function AssetsPage({ initialCurrency }: { initialCurrency?: string } = {
     (value: string) => (currency ? formatMoney(value, currency) : value),
     [currency],
   );
-  const owed = allocation ? subtractDecimalStrings(allocation.total, allocation.assets) : "0";
 
   return (
     <div className="space-y-6">
@@ -242,7 +242,7 @@ export function AssetsPage({ initialCurrency }: { initialCurrency?: string } = {
           </div>
           {!allocation || !currency ? (
             <p className="text-sm text-muted-foreground">
-              {holdings.isLoading || instruments.isLoading || accounts.isLoading || settings.isPending
+              {holdings.isLoading || settings.isPending
                 ? "Loading…"
                 : "No data yet"}
             </p>
@@ -257,18 +257,18 @@ export function AssetsPage({ initialCurrency }: { initialCurrency?: string } = {
                     {formatMoney(allocation.total, currency)}
                   </p>
                 </div>
-                {owed.startsWith("-") && (
+                {!isZeroDecimal(allocation.owed) && (
                   <>
                     <div>
                       <p className="text-sm text-muted-foreground">Held</p>
                       <p className="text-2xl font-semibold tabular-nums">
-                        {formatMoney(allocation.assets, currency)}
+                        {formatMoney(allocation.held, currency)}
                       </p>
                     </div>
                     <div>
                       <p className="text-sm text-muted-foreground">Owed</p>
                       <p className="text-2xl font-semibold tabular-nums text-spending">
-                        {formatMoney(negateDecimalString(owed), currency)}
+                        {formatMoney(negateDecimalString(allocation.owed), currency)}
                       </p>
                     </div>
                   </>
@@ -285,8 +285,8 @@ export function AssetsPage({ initialCurrency }: { initialCurrency?: string } = {
                       group={group}
                       color={color}
                       currency={currency}
-                      // Shares are of what is held.
-                      whole={allocation.assets}
+                      // Shares are of the groups above zero.
+                      whole={heldOf(allocation.groups)}
                     />
                   ))}
                 </ul>

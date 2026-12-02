@@ -31,11 +31,23 @@ export type AllocationGroup = {
 };
 
 export type Allocation = {
-  groups: AllocationGroup[]; // above zero, largest first; then below zero, most owed last
+  groups: AllocationGroup[]; // largest first, most owed last
   total: string; // every valued holding: net worth
-  assets: string; // the groups above zero, which the shares are of
+  // The deepest groups shown, above and below zero: a group nets its parts, so what is held
+  // and owed is read where nothing is netted that the page shows apart.
+  held: string;
+  owed: string; // zero or below
   missing: HoldingOut[]; // left out for lack of a price or an FX rate
 };
+
+// What the groups above zero add up to: the whole a group's share is of, among its siblings.
+export function heldOf(groups: readonly AllocationGroup[]): string {
+  return sumDecimalStrings(groups.filter((g) => isAboveZero(g.value)).map((g) => g.value));
+}
+
+export function isAboveZero(value: string): boolean {
+  return !value.startsWith("-") && !isZeroDecimal(value);
+}
 
 // The group a holding falls in. A currency is the holding's own when it is money, else the
 // one its price is in; an instrument the list lacks is Other; an account without an
@@ -65,8 +77,8 @@ function groupOf(
     : { key: "unknown", name: "Unknown" };
 }
 
-// Valued holdings summed by the first dimension, each group's by the rest; a group that nets
-// to zero is dropped.
+// Valued holdings summed by the first dimension, each group's by the rest. A group that nets
+// to zero is dropped unless it has parts that don't: those balances are shown.
 function group(
   holdings: readonly HoldingOut[],
   [by, ...then]: readonly AllocationBy[],
@@ -88,7 +100,7 @@ function group(
       symbols: [...new Set(part.holdings.map((h) => h.symbol))],
       children: group(part.holdings, then, lookup),
     }))
-    .filter((g) => !isZeroDecimal(g.value))
+    .filter((g) => !isZeroDecimal(g.value) || g.children.length > 0)
     .sort((a, b) => Number(b.value) - Number(a.value) || a.name.localeCompare(b.name));
 }
 
@@ -101,10 +113,12 @@ export function allocate(
 ): Allocation {
   const valued = holdings.filter((h) => h.status === "ok" && h.value !== null);
   const groups = group(valued, by, lookup);
+  const shown = groups.flatMap((g) => (g.children.length > 0 ? g.children : [g]));
   return {
     groups,
     total: sumDecimalStrings(groups.map((g) => g.value)),
-    assets: sumDecimalStrings(groups.filter((g) => !g.value.startsWith("-")).map((g) => g.value)),
+    held: heldOf(shown),
+    owed: sumDecimalStrings(shown.filter((g) => g.value.startsWith("-")).map((g) => g.value)),
     missing: holdings.filter((h) => !valued.includes(h)),
   };
 }
