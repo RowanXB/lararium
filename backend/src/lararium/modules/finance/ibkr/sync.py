@@ -37,6 +37,7 @@ WINDOW_DAYS = 365
 OVERLAP_DAYS = 6
 # The Flex Web Service serves about this many years back.
 HISTORY_YEARS = 4
+_DAY = timedelta(days=1)
 # The owner is told this long before the token expires.
 REMIND_DAYS = 14
 
@@ -71,30 +72,50 @@ def due(cursor: JSONValue, now: datetime) -> bool:
     return datetime.fromisoformat(fetched_at) < boundary
 
 
-def windows(cursor: JSONValue, today: date, opened: date | None) -> list[tuple[date, date]]:
-    """The date ranges to fetch, oldest first. `today` is the London date.
+def _weekday(day: date, step: int) -> date:
+    """`day` if it is a weekday, else the nearest weekday from it in the direction of `step`."""
+    while day.weekday() >= 5:
+        day += timedelta(days=step)
+    return day
 
-    The first sync fetches the last year and, for an account opened before it, earlier years
-    back to its opening (at most HISTORY_YEARS); later ones repeat the last OVERLAP_DAYS + 1.
+
+def last_statement_day(today: date) -> date:
+    """The latest day a window ends on: the weekday before `today` (the London date). Flex
+    answers 1003 ("Statement is not available") for a range ending on a Saturday or a Sunday,
+    which has no statement, so every window ends on a weekday; the window after it takes the
+    weekend in."""
+    return _weekday(today - _DAY, -1)
+
+
+def windows(cursor: JSONValue, today: date, opened: date | None) -> list[tuple[date, date]]:
+    """The date ranges to fetch, oldest first, contiguous, each at most WINDOW_DAYS long and
+    ending on a weekday by last_statement_day(today).
+
+    The first sync fetches about the last year and, for an account opened before it, earlier
+    years back to its opening (at most HISTORY_YEARS); later ones repeat the last
+    OVERLAP_DAYS + 1.
     """
-    yesterday = today - timedelta(days=1)
+    last = last_statement_day(today)
     span = timedelta(days=WINDOW_DAYS - 1)
     fetched_to = _cursor_date(cursor, "fetched_to")
     pieces: list[tuple[date, date]] = []
     if fetched_to is not None:
         start = fetched_to - timedelta(days=OVERLAP_DAYS)
-        while start <= yesterday:
-            end = min(start + span, yesterday)
+        while start <= last:
+            end = _weekday(min(start + span, last), -1)
             pieces.append((start, end))
-            start = end + timedelta(days=1)
+            start = end + _DAY
         return pieces
-    start = yesterday - span
-    pieces.append((start, yesterday))
     floor = max(opened, date(today.year - HISTORY_YEARS, 1, 1)) if opened else None
-    while floor is not None and start > floor:
-        end = start - timedelta(days=1)
-        start = max(end - span, floor)
+    end = last
+    while not pieces or (floor is not None and pieces[-1][0] > floor):
+        # A window starts the day after a weekday, so the one before it ends on a weekday; the
+        # latest one does too, so it is the same window whether or not `opened` is known.
+        start = _weekday(end - span - _DAY, 1) + _DAY
+        if pieces and floor is not None:
+            start = max(start, floor)
         pieces.append((start, end))
+        end = start - _DAY
     return pieces[::-1]
 
 
@@ -277,7 +298,7 @@ class IbkrConnector:
         )
         cursor: dict[str, Any] = {
             "history_from": history_from.isoformat(),
-            "fetched_to": (today - timedelta(days=1)).isoformat(),
+            "fetched_to": last_statement_day(today).isoformat(),
             "fetched_at": now.isoformat(),
         }
         return cast(JSONValue, cursor)
