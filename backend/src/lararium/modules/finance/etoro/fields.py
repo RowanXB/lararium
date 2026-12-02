@@ -523,9 +523,10 @@ _SUMMARY_LABELS = """Details|Name|Username|Currency|Date Created|Start Date|End 
 Account Summary (USD)|Beginning Realized Equity|Deposits|Internal Transfer|
 Transfer to Trading (from eToro Money)|Refunds|Credits|Adjustments|
 Profit or Loss (Closed positions only)|Dividends|Dividend CFD|Stocks Lending|Transfer in|
-Transfer out|Overnight Fees|Opening and Closing Spread|Admin Fees|SDRT Charge|Withdrawals|
-Transfer to eToro Money (from Trading)|Withdrawal Fees|Deposit/Withdrawal FX Conversion Fee|
-Ending Realized Equity|N/A - Currency conversion not applicable|
+Transfer out|Overnight Fees|Opening and Closing Spread|Copy Fee|Admin Fees|SDRT Charge|
+Withdrawals|Transfer to eToro Money (from Trading)|Withdrawal Fees|
+Deposit/Withdrawal FX Conversion Fee|Ending Realized Equity|
+N/A - Currency conversion not applicable|
 Values shown in brackets indicate negative amounts|Beginning Unrealized Equity|
 Ending Unrealized Equity"""
 
