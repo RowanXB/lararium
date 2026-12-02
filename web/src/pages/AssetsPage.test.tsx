@@ -253,3 +253,39 @@ it("test waiting for the list of currencies is still loading", async () => {
   expect(screen.queryByText("No data yet")).toBeNull();
   expect(getHoldings).not.toHaveBeenCalled();
 });
+
+it("test a write during the first load is read after it", async () => {
+  // The holdings come back missing BTC's price; the accounts are still on their way.
+  let sendAccounts: (value: unknown) => void = () => {};
+  const listed = (await listAccounts()).data;
+  vi.mocked(listAccounts).mockReturnValueOnce(
+    new Promise((resolve) => (sendAccounts = resolve)) as never,
+  );
+  const client = new QueryClient();
+  renderPage(client);
+  await waitFor(() => expect(listAccounts).toHaveBeenCalledTimes(2));
+
+  // A price is saved for BTC and the holdings refreshed, before the accounts arrive.
+  const priced = { ...HOLDINGS[3], unit_price: "250.00", value: "250.00", status: "ok" };
+  vi.mocked(getHoldings).mockResolvedValue({ data: [...HOLDINGS.slice(0, 3), priced] } as never);
+  await client.invalidateQueries({ queryKey: ["holdings"] });
+  sendAccounts({ data: listed });
+
+  await waitFor(() =>
+    expect(screen.getByText("Net worth").nextSibling).toHaveTextContent("£7,750.00"),
+  );
+  expect(screen.queryByRole("status")).toBeNull();
+});
+
+it("test with a currency known, a failed setting does not stop the page loading", async () => {
+  localStorage.setItem("lararium.reportCurrency", "GBP");
+  vi.mocked(getFinanceSettings).mockRejectedValueOnce(new Error("down"));
+  vi.mocked(getHoldings).mockReturnValue(new Promise(() => {}) as never);
+  renderPage(new QueryClient({ defaultOptions: { queries: { retry: false } } }));
+
+  await waitFor(() => expect(getHoldings).toHaveBeenCalled());
+  await waitFor(() => expect(screen.getByText(/down/)).toBeInTheDocument());
+
+  expect(screen.getByText("Loading…")).toBeInTheDocument();
+  expect(screen.queryByText("No data yet")).toBeNull();
+});

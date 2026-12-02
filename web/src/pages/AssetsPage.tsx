@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useCallback, useMemo, useState } from "react";
 
@@ -154,39 +154,42 @@ export function AssetsPage({ initialCurrency }: { initialCurrency?: string } = {
   const [currency, setCurrency] = useReportCurrency(initialCurrency);
 
   const settings = useQuery(financeSettingsQuery);
-  // The accounts and instruments the holdings are grouped by, read after the holdings: every
-  // account and instrument they name is in the lists, one a sync just added too. Under
-  // "holdings", so what refreshes the holdings after a write refreshes this.
+  // Under "holdings", so what refreshes the holdings after a write refreshes this; one
+  // request, so a refresh never waits on (and reuses) a read started before the write.
   const holdings = useQuery({
     queryKey: ["holdings", "assets", currency, day],
+    queryFn: async () =>
+      (await getHoldings({ query: { date: day, currency }, throwOnError: true })).data,
+    enabled: currency !== undefined && day !== "",
+  });
+  // The accounts and instruments the holdings are grouped by, read after each read of the
+  // holdings: every account and instrument they name is in the lists, one a sync just added
+  // too. The last lists stand in while the next load.
+  const lookup = useQuery({
+    queryKey: ["assets-lookup", holdings.dataUpdatedAt],
     queryFn: async () => {
-      const held = (await getHoldings({ query: { date: day, currency }, throwOnError: true }))
-        .data;
       const [accounts, instruments] = await Promise.all([
         listAccounts({ throwOnError: true }),
         listInstruments({ query: { include_hidden: true }, throwOnError: true }),
       ]);
       return {
-        holdings: held,
-        lookup: {
-          instruments: new Map(instruments.data.map((i) => [i.id, i])),
-          accounts: new Map(accounts.data.map((a) => [a.id, a])),
-        },
+        instruments: new Map(instruments.data.map((i) => [i.id, i])),
+        accounts: new Map(accounts.data.map((a) => [a.id, a])),
       };
     },
-    enabled: currency !== undefined && day !== "",
+    enabled: holdings.data !== undefined,
+    placeholderData: keepPreviousData,
   });
-  const error = settings.error ?? holdings.error;
+  const error = settings.error ?? holdings.error ?? lookup.error;
+  // Once the currency is known the page waits on its own reads, not on the setting.
+  const failed = currency === undefined ? settings.isError : holdings.isError || lookup.isError;
 
   const allocation = useMemo(
     () =>
       holdings.data &&
-      allocate(
-        holdings.data.holdings,
-        thenBy === "none" ? [by] : [by, thenBy],
-        holdings.data.lookup,
-      ),
-    [holdings.data, by, thenBy],
+      lookup.data &&
+      allocate(holdings.data, thenBy === "none" ? [by] : [by, thenBy], lookup.data),
+    [holdings.data, lookup.data, by, thenBy],
   );
   // Each group above zero keeps its colour in the ring and the list; the rest get none.
   const colored = useMemo(
@@ -246,7 +249,7 @@ export function AssetsPage({ initialCurrency }: { initialCurrency?: string } = {
               {/* Waiting for the currency, the holdings wait too: still loading. */}
               {day === ""
                 ? "Pick a day"
-                : holdings.isError || settings.isError
+                : failed
                   ? "No data yet"
                   : "Loading…"}
             </p>
